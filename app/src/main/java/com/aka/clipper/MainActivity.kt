@@ -447,11 +447,16 @@ class MainActivity : Activity() {
                 request.addOption("--merge-output-format", "mp4")
                 request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
 
-                YoutubeDL.getInstance().execute(request, { p, eta ->
-                    val pct = p.toInt()
-                    progressTo(pct)
-                    status(if (eta > 0) "Downloading: $pct% (about ${eta}s left)" else "Downloading: $pct%")
-                }, "download")
+                // Library API: execute(request, processId, callback(progress, eta, line))
+                YoutubeDL.getInstance().execute(
+                    request,
+                    "download",
+                    { p, eta, _ ->
+                        val pct = p.toInt()
+                        progressTo(pct)
+                        status(if (eta > 0) "Downloading: $pct% (about ${eta}s left)" else "Downloading: $pct%")
+                    }
+                )
 
                 val file = dir.listFiles()
                     ?.filter { it.isFile && it.extension == "mp4" }
