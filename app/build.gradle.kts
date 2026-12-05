@@ -4,6 +4,7 @@ plugins {
 }
 
 val youtubedlAndroid = "0.18.1"
+val media3Version = "1.4.1"
 
 android {
     namespace = "com.aka.clipper"
@@ -13,8 +14,8 @@ android {
         applicationId = "com.aka.clipper"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -54,4 +55,8 @@ android {
 dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+
+    implementation("androidx.media3:media3-common:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
 }
