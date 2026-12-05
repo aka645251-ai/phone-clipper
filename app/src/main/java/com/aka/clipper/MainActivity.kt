@@ -284,7 +284,7 @@ class MainActivity : Activity() {
         logView = TextView(this)
         logView.textSize = 12f
         logView.setTextColor(textSub)
-        logView.setLineSpacing(dp(2), 1f)
+        logView.setLineSpacing(dp(2).toFloat(), 1f)
         c.addView(logView)
         return c
     }
