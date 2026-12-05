@@ -9,6 +9,9 @@ class ClipApp : Application() {
     companion object {
         @Volatile
         var initError: String? = null
+
+        @Volatile
+        var ytDlpUpdated = false
     }
 
     override fun onCreate() {

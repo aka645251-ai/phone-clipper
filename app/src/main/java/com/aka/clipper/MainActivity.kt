@@ -170,6 +170,17 @@ class MainActivity : Activity() {
 
         worker.execute {
             try {
+                // The yt-dlp bundled with the library is old; YouTube changes
+                // its rules every few months and an old yt-dlp gets 403/SABR
+                // errors. Update it once, before the first download.
+                if (!ClipApp.ytDlpUpdated) {
+                    log("Updating yt-dlp (first download only)...")
+                    val status = YoutubeDL.getInstance()
+                        .updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+                    ClipApp.ytDlpUpdated = true
+                    log("yt-dlp update: $status")
+                }
+
                 val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "source")
                 dir.mkdirs()
 
