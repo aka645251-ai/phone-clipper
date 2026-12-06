@@ -2,10 +2,13 @@ package com.aka.clipper
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
@@ -20,12 +23,16 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.MediaController
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.VideoView
 import com.yausername.youtubedl_android.YoutubeDL
@@ -39,32 +46,54 @@ class MainActivity : Activity() {
 
     private data class VideoMeta(val width: Int, val height: Int, val durationSec: Int)
 
+    private class ExportJob(
+        val chosen: List<ClipPlan>,
+        val src: Uri,
+        val meta: VideoMeta,
+        val outDir: File,
+        val stamp: Long
+    )
+
+    // ---- colours ----
+    private val bgColor = Color.parseColor("#0B0B10")
+    private val cardColor = Color.parseColor("#16161E")
+    private val fieldColor = Color.parseColor("#1F1F2A")
+    private val mutedColor = Color.parseColor("#9CA3AF")
+    private val accent1 = Color.parseColor("#7C3AED")
+    private val accent2 = Color.parseColor("#EC4899")
+
+    private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
+    private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
+
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("clipper", Context.MODE_PRIVATE) }
 
-    // Theme
-    private val bgColor = Color.parseColor("#0B1120")
-    private val cardColor = Color.parseColor("#141D2F")
-    private val fieldColor = Color.parseColor("#1E2A44")
-    private val btnColor = Color.parseColor("#253145")
-    private val accent = Color.parseColor("#38BDF8")
-    private val accentDeep = Color.parseColor("#0EA5E9")
-    private val textMain = Color.parseColor("#F1F5F9")
-    private val textSub = Color.parseColor("#8FA3BF")
-
+    // ---- views ----
     private lateinit var linkInput: EditText
-    private lateinit var downloadBtn: Button
-    private lateinit var findBtn: Button
+    private lateinit var getBtn: Button
     private lateinit var exportBtn: Button
-    private lateinit var progressBar: ProgressBar
-    private lateinit var statusText: TextView
-    private lateinit var logView: TextView
+    private lateinit var statusView: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var previewCard: LinearLayout
     private lateinit var videoView: VideoView
+    private lateinit var clipsCard: LinearLayout
+    private lateinit var clipsContainer: LinearLayout
+    private lateinit var captionCard: LinearLayout
+    private lateinit var chipRow: LinearLayout
+    private lateinit var captionSwitch: Switch
+    private lateinit var logView: TextView
 
+    // ---- state ----
     private var sourceUri: Uri? = null
     private var meta: VideoMeta? = null
     private var plans: List<ClipPlan> = emptyList()
-    private var totalClips = 1
+    private var selected: BooleanArray = BooleanArray(0)
+    private var styleIndex = 0
+    private var okCount = 0
+    private val previewStop = Runnable { if (videoView.isPlaying) videoView.pause() }
+
+    // ---- small helpers ----
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -77,67 +106,203 @@ class MainActivity : Activity() {
         return g
     }
 
-    private fun card(): LinearLayout {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.background = rounded(cardColor, 18)
-        c.setPadding(dp(14), dp(12), dp(14), dp(14))
-        return c
+    private fun gradient(radiusDp: Int): GradientDrawable {
+        val g = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent1, accent2))
+        g.cornerRadius = dp(radiusDp).toFloat()
+        return g
     }
 
-    private fun stepLabel(text: String): TextView {
+    private fun tv(label: String, size: Float, color: Int, bold: Boolean = false): TextView {
         val t = TextView(this)
-        t.text = text
-        t.textSize = 11f
-        t.setTypeface(null, Typeface.BOLD)
-        t.letterSpacing = 0.12f
-        t.setTextColor(accent)
+        t.text = label
+        t.textSize = size
+        t.setTextColor(color)
+        if (bold) t.typeface = Typeface.DEFAULT_BOLD
         return t
     }
 
-    private fun makeButton(label: String, primary: Boolean, action: () -> Unit): Button {
+    private fun lp(w: Int, h: Int, top: Int = 0, bottom: Int = 0, weight: Float = 0f): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(w, h, weight)
+        p.topMargin = dp(top)
+        p.bottomMargin = dp(bottom)
+        return p
+    }
+
+    private fun card(): LinearLayout {
+        val l = LinearLayout(this)
+        l.orientation = LinearLayout.VERTICAL
+        l.background = rounded(cardColor, 22)
+        l.setPadding(dp(16), dp(16), dp(16), dp(16))
+        return l
+    }
+
+    private fun primaryButton(label: String, action: () -> Unit): Button {
         val b = Button(this)
         b.text = label
-        b.setAllCaps(false)
-        b.textSize = 15f
+        b.isAllCaps = false
         b.setTextColor(Color.WHITE)
-        b.background = if (primary) rounded(accentDeep, 14) else rounded(btnColor, 14)
-        b.setPadding(dp(16), dp(12), dp(16), dp(12))
-        b.stateListAnimator = null
+        b.textSize = 16f
+        b.typeface = Typeface.DEFAULT_BOLD
+        b.background = gradient(16)
+        b.setPadding(dp(16), dp(14), dp(16), dp(14))
         b.setOnClickListener { action() }
         return b
     }
 
-    private fun lp(w: Int, h: Int, topDp: Int = 0): LinearLayout.LayoutParams {
-        val p = LinearLayout.LayoutParams(w, h)
-        p.topMargin = dp(topDp)
-        return p
+    private fun ghostButton(label: String, action: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.setTextColor(Color.WHITE)
+        b.textSize = 15f
+        b.background = rounded(fieldColor, 16)
+        b.setPadding(dp(14), dp(14), dp(14), dp(14))
+        b.setOnClickListener { action() }
+        return b
     }
 
-    private fun space(h: Int): View {
-        val v = View(this)
-        v.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(h))
-        return v
+    private fun log(msg: String) {
+        ui.post { logView.append(msg + "\n") }
     }
+
+    private fun setStatus(msg: String) {
+        ui.post { statusView.text = msg }
+    }
+
+    private fun setBusy(busy: Boolean, msg: String? = null) {
+        ui.post {
+            progress.visibility = if (busy) View.VISIBLE else View.GONE
+            getBtn.isEnabled = !busy
+            exportBtn.isEnabled = !busy
+            getBtn.alpha = if (busy) 0.5f else 1f
+            exportBtn.alpha = if (busy) 0.5f else 1f
+            if (msg != null) statusView.text = msg
+        }
+    }
+
+    // ---- screen ----
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(16), dp(28), dp(16), dp(24))
+        root.setPadding(dp(18), dp(36), dp(18), dp(32))
 
-        root.addView(buildHeader())
-        root.addView(space(14))
-        root.addView(buildLinkCard())
-        root.addView(space(12))
-        root.addView(buildClipCard())
-        root.addView(space(12))
-        root.addView(buildProgressCard())
-        root.addView(space(12))
-        root.addView(buildVideoCard())
-        root.addView(space(10))
-        root.addView(buildLogCard())
+        // header
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        val titleCol = LinearLayout(this)
+        titleCol.orientation = LinearLayout.VERTICAL
+        titleCol.addView(tv("Clipper", 30f, Color.WHITE, true))
+        titleCol.addView(tv("Paste a link, get ready-to-post clips", 13f, mutedColor))
+        val gear = tv("\u2699", 26f, Color.WHITE)
+        gear.setPadding(dp(14), dp(8), dp(4), dp(8))
+        gear.setOnClickListener { showSettings() }
+        header.addView(titleCol, lp(0, wrapContent, weight = 1f))
+        header.addView(gear)
+        root.addView(header, lp(matchParent, wrapContent, bottom = 18))
+
+        // link card
+        val linkCard = card()
+        linkInput = EditText(this)
+        linkInput.hint = "Paste YouTube link"
+        linkInput.setHintTextColor(mutedColor)
+        linkInput.setTextColor(Color.WHITE)
+        linkInput.textSize = 15f
+        linkInput.inputType = InputType.TYPE_TEXT_VARIATION_URI
+        linkInput.setSingleLine(true)
+        linkInput.background = rounded(fieldColor, 14)
+        linkInput.setPadding(dp(16), dp(14), dp(16), dp(14))
+        linkCard.addView(linkInput, lp(matchParent, wrapContent, bottom = 12))
+
+        val btnRow = LinearLayout(this)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        val pasteBtn = ghostButton("Paste") { pasteLink() }
+        getBtn = primaryButton("Get clips") { getClips() }
+        val getParams = lp(0, wrapContent, weight = 2f)
+        getParams.leftMargin = dp(10)
+        btnRow.addView(pasteBtn, lp(0, wrapContent, weight = 1f))
+        btnRow.addView(getBtn, getParams)
+        linkCard.addView(btnRow)
+
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progress.isIndeterminate = true
+        progress.indeterminateTintList = ColorStateList.valueOf(accent2)
+        progress.visibility = View.GONE
+        linkCard.addView(progress, lp(matchParent, wrapContent, top = 14))
+
+        statusView = tv("", 13f, mutedColor)
+        linkCard.addView(statusView, lp(matchParent, wrapContent, top = 8))
+        root.addView(linkCard, lp(matchParent, wrapContent, bottom = 14))
+
+        // preview card
+        previewCard = card()
+        previewCard.setPadding(dp(8), dp(8), dp(8), dp(8))
+        videoView = VideoView(this)
+        videoView.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+            }
+        }
+        videoView.clipToOutline = true
+        previewCard.addView(videoView, lp(matchParent, dp(240)))
+        previewCard.visibility = View.GONE
+        root.addView(previewCard, lp(matchParent, wrapContent, bottom = 14))
+
+        // clips card
+        clipsCard = card()
+        clipsCard.addView(tv("Best moments", 18f, Color.WHITE, true))
+        clipsCard.addView(tv("Tap a moment to preview it. Untick the ones you don't want.", 12f, mutedColor), lp(matchParent, wrapContent, top = 2, bottom = 10))
+        clipsContainer = LinearLayout(this)
+        clipsContainer.orientation = LinearLayout.VERTICAL
+        clipsCard.addView(clipsContainer)
+        clipsCard.visibility = View.GONE
+        root.addView(clipsCard, lp(matchParent, wrapContent, bottom = 14))
+
+        // captions card
+        captionCard = card()
+        val capHeader = LinearLayout(this)
+        capHeader.orientation = LinearLayout.HORIZONTAL
+        capHeader.gravity = Gravity.CENTER_VERTICAL
+        capHeader.addView(tv("Captions", 18f, Color.WHITE, true), lp(0, wrapContent, weight = 1f))
+        captionSwitch = Switch(this)
+        captionSwitch.text = "Auto"
+        captionSwitch.setTextColor(Color.WHITE)
+        captionSwitch.isChecked = prefs.getBoolean("captions", true)
+        captionSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean("captions", checked).apply()
+        }
+        capHeader.addView(captionSwitch)
+        captionCard.addView(capHeader, lp(matchParent, wrapContent, bottom = 10))
+        chipRow = LinearLayout(this)
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        val chipScroll = HorizontalScrollView(this)
+        chipScroll.isHorizontalScrollBarEnabled = false
+        chipScroll.addView(chipRow)
+        captionCard.addView(chipScroll)
+        captionCard.visibility = View.GONE
+        root.addView(captionCard, lp(matchParent, wrapContent, bottom = 14))
+        refreshChips()
+
+        // export
+        exportBtn = primaryButton("Export clips") { exportAll() }
+        exportBtn.visibility = View.GONE
+        root.addView(exportBtn, lp(matchParent, wrapContent, bottom = 14))
+
+        // details
+        val detailsToggle = tv("Details", 13f, mutedColor)
+        detailsToggle.setPadding(0, dp(6), 0, dp(6))
+        logView = tv("", 12f, mutedColor)
+        logView.visibility = View.GONE
+        detailsToggle.setOnClickListener {
+            logView.visibility = if (logView.visibility == View.GONE) View.VISIBLE else View.GONE
+        }
+        root.addView(detailsToggle)
+        root.addView(logView)
 
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(bgColor)
@@ -146,147 +311,13 @@ class MainActivity : Activity() {
 
         val initErr = ClipApp.initError
         if (initErr != null) {
+            setStatus("App setup failed. Open Details for the reason.")
             log("Init error: $initErr")
-            status("App init failed.")
         } else {
-            log("Ready. Paste a link above, share a link to the app, or pick a video from the phone.")
-            status("Ready.")
+            setStatus("Share a YouTube link to this app, or paste it here.")
         }
 
         handleShare(intent)
-    }
-
-    private fun buildHeader(): View {
-        val head = LinearLayout(this)
-        head.orientation = LinearLayout.HORIZONTAL
-        head.gravity = Gravity.CENTER_VERTICAL
-
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-
-        val title = TextView(this)
-        title.text = "Clipper"
-        title.textSize = 24f
-        title.setTypeface(null, Typeface.BOLD)
-        title.setTextColor(textMain)
-        col.addView(title)
-
-        val sub = TextView(this)
-        sub.text = "Download · find moments · cut 9:16"
-        sub.textSize = 12f
-        sub.setTextColor(textSub)
-        col.addView(sub)
-
-        val settingsBtn = Button(this)
-        settingsBtn.text = "Settings"
-        settingsBtn.setAllCaps(false)
-        settingsBtn.textSize = 12f
-        settingsBtn.setTextColor(accent)
-        settingsBtn.background = rounded(Color.parseColor("#1B2440"), 12)
-        settingsBtn.setPadding(dp(14), dp(6), dp(14), dp(6))
-        settingsBtn.stateListAnimator = null
-        settingsBtn.setOnClickListener { openSettings() }
-
-        head.addView(
-            col,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        head.addView(settingsBtn)
-        return head
-    }
-
-    private fun buildLinkCard(): View {
-        val c = card()
-        c.addView(stepLabel("STEP 1 · GET THE VIDEO"))
-
-        linkInput = EditText(this)
-        linkInput.hint = "Paste a YouTube link"
-        linkInput.setHintTextColor(textSub)
-        linkInput.setTextColor(textMain)
-        linkInput.inputType = InputType.TYPE_TEXT_VARIATION_URI
-        linkInput.setSingleLine(true)
-        linkInput.background = rounded(fieldColor, 12)
-        linkInput.setPadding(dp(12), dp(11), dp(12), dp(11))
-        c.addView(
-            linkInput,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10)
-        )
-
-        downloadBtn = makeButton("1. Download video", true) { startDownload() }
-        c.addView(
-            downloadBtn,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10)
-        )
-
-        val pickBtn = makeButton("1b. Or pick a video from phone", false) { pickVideo() }
-        c.addView(
-            pickBtn,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8)
-        )
-        return c
-    }
-
-    private fun buildClipCard(): View {
-        val c = card()
-        c.addView(stepLabel("STEP 2 & 3 · FIND AND CUT CLIPS"))
-
-        findBtn = makeButton("2. Find best moments", true) { findClips() }
-        c.addView(
-            findBtn,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10)
-        )
-
-        exportBtn = makeButton("3. Export 9:16 clips", false) { exportAll() }
-        c.addView(
-            exportBtn,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8)
-        )
-        return c
-    }
-
-    private fun buildProgressCard(): View {
-        val c = card()
-
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        progressBar.max = 100
-        progressBar.progress = 0
-        progressBar.progressTintList = ColorStateList.valueOf(accent)
-        progressBar.progressBackgroundTintList = ColorStateList.valueOf(btnColor)
-        c.addView(
-            progressBar,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-
-        statusText = TextView(this)
-        statusText.text = "Ready."
-        statusText.textSize = 13f
-        statusText.setTextColor(textMain)
-        c.addView(
-            statusText,
-            lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6)
-        )
-        return c
-    }
-
-    private fun buildVideoCard(): View {
-        val c = LinearLayout(this)
-        c.background = rounded(Color.BLACK, 18)
-        videoView = VideoView(this)
-        c.addView(
-            videoView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240))
-        )
-        return c
-    }
-
-    private fun buildLogCard(): View {
-        val c = card()
-        logView = TextView(this)
-        logView.textSize = 12f
-        logView.setTextColor(textSub)
-        logView.setLineSpacing(dp(2).toFloat(), 1f)
-        c.addView(logView)
-        return c
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -299,218 +330,174 @@ class MainActivity : Activity() {
             val text = i.getStringExtra(Intent.EXTRA_TEXT)
             if (!text.isNullOrBlank()) {
                 linkInput.setText(text.trim())
-                log("Link received from share.")
+                setStatus("Link received. Tap Get clips.")
             }
         }
     }
 
-    private fun log(msg: String) {
-        ui.post { logView.append(msg + "\n") }
-    }
-
-    private fun status(msg: String) {
-        ui.post { statusText.text = msg }
-    }
-
-    private fun progressTo(percent: Int) {
-        ui.post {
-            progressBar.isIndeterminate = false
-            progressBar.progress = percent.coerceIn(0, 100)
+    private fun pasteLink() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (t.isNullOrBlank()) {
+            setStatus("Clipboard is empty.")
+        } else {
+            linkInput.setText(t.trim())
         }
     }
 
-    private fun progressBusy() {
-        ui.post { progressBar.isIndeterminate = true }
-    }
-
-    private fun progressIdle() {
-        ui.post {
-            progressBar.isIndeterminate = false
-            progressBar.progress = 0
+    private fun refreshChips() {
+        chipRow.removeAllViews()
+        CAPTION_STYLES.forEachIndexed { i, st ->
+            val chip = TextView(this)
+            chip.text = st.name
+            chip.textSize = 15f
+            chip.setTextColor(st.textColor)
+            chip.typeface = Typeface.create(st.family, if (st.bold) Typeface.BOLD else Typeface.NORMAL)
+            val solid = Color.rgb(Color.red(st.boxColor), Color.green(st.boxColor), Color.blue(st.boxColor))
+            val bg = rounded(solid, 12)
+            if (i == styleIndex) bg.setStroke(dp(3), accent2) else bg.setStroke(dp(1), Color.parseColor("#3A3F52"))
+            chip.background = bg
+            chip.setPadding(dp(16), dp(10), dp(16), dp(10))
+            chip.setOnClickListener {
+                styleIndex = i
+                refreshChips()
+            }
+            val p = lp(wrapContent, wrapContent)
+            p.rightMargin = dp(10)
+            chipRow.addView(chip, p)
         }
     }
 
-    // ---------- Settings ----------
+    // ---- settings ----
 
-    private fun openSettings() {
-        val p = getSharedPreferences("clipper", MODE_PRIVATE)
-
+    private fun showSettings() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(24), dp(12), dp(24), 0)
+        box.setPadding(dp(20), dp(10), dp(20), dp(4))
 
-        fun field(hintText: String, value: String): EditText {
-            val e = EditText(this)
-            e.hint = hintText
-            e.setText(value)
-            e.inputType = InputType.TYPE_CLASS_NUMBER
-            e.setTextColor(textMain)
-            e.setHintTextColor(textSub)
-            e.background = rounded(fieldColor, 12)
-            e.setPadding(dp(12), dp(11), dp(12), dp(11))
-            box.addView(
-                e,
-                lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10)
-            )
-            return e
-        }
+        val keyField = EditText(this)
+        keyField.hint = "Gemini API key (for auto captions)"
+        keyField.setText(prefs.getString("gemini_key", ""))
+        keyField.setSingleLine(true)
+        keyField.setTextColor(Color.WHITE)
+        keyField.setHintTextColor(mutedColor)
 
-        val lenField = field("Clip length in seconds (10 - 60)", p.getInt("clipLen", 35).toString())
-        val maxField = field("Max clips per video (1 - 15)", p.getInt("maxClips", 8).toString())
-        val heightField = field("Max video height (360 - 1080)", p.getInt("maxHeight", 1080).toString())
+        val modelField = EditText(this)
+        modelField.hint = "Gemini model"
+        modelField.setText(prefs.getString("gemini_model", "gemini-flash-latest"))
+        modelField.setSingleLine(true)
+        modelField.setTextColor(Color.WHITE)
+        modelField.setHintTextColor(mutedColor)
+
+        box.addView(keyField)
+        box.addView(tv("Free key: aistudio.google.com/apikey", 12f, mutedColor), lp(matchParent, wrapContent, bottom = 12))
+        box.addView(modelField)
+        box.addView(ghostButton("Check my IP") { checkIp() }, lp(matchParent, wrapContent, top = 12))
 
         AlertDialog.Builder(this)
             .setTitle("Settings")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
-                val len = lenField.text.toString().trim().toIntOrNull()?.coerceIn(10, 60) ?: 35
-                val max = maxField.text.toString().trim().toIntOrNull()?.coerceIn(1, 15) ?: 8
-                val h = heightField.text.toString().trim().toIntOrNull()?.coerceIn(360, 1080) ?: 1080
-                p.edit()
-                    .putInt("clipLen", len)
-                    .putInt("maxClips", max)
-                    .putInt("maxHeight", h)
+                prefs.edit()
+                    .putString("gemini_key", keyField.text.toString().trim())
+                    .putString("gemini_model", modelField.text.toString().trim())
                     .apply()
-                status("Settings saved: ${len}s clips, up to $max clips, max ${h}p.")
-                log("Settings saved (clip ${len}s, max $max clips, ${h}p).")
+                setStatus("Settings saved.")
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Close", null)
             .show()
     }
 
-    // ---------- IP check ----------
-
     private fun checkIp() {
-        status("Checking your IP...")
-        log("Checking IP...")
+        setStatus("Checking IP...")
         Thread {
             try {
                 val conn = URL("https://api.ipify.org").openConnection() as HttpURLConnection
                 conn.connectTimeout = 8000
                 conn.readTimeout = 8000
                 val ip = conn.inputStream.bufferedReader().use { it.readText() }
-                log("Your IP right now: $ip")
-                status("IP check done.")
+                setStatus("Your IP right now: $ip")
+                log("IP: $ip")
             } catch (e: Exception) {
+                setStatus("IP check failed.")
                 log("IP check failed: ${e.message}")
-                status("IP check failed.")
             }
         }.start()
     }
 
-    // ---------- Step 1: get a video ----------
+    // ---- get clips: download + find moments ----
 
-    private fun startDownload() {
+    private fun getClips() {
         val url = linkInput.text.toString().trim()
         if (url.isEmpty()) {
-            status("Paste a link first.")
+            setStatus("Paste a YouTube link first.")
             return
         }
         if (ClipApp.initError != null) {
-            status("App init failed.")
-            log("Cannot download, init failed: ${ClipApp.initError}")
+            setStatus("App setup failed. Open Details for the reason.")
+            log("Init error: ${ClipApp.initError}")
             return
         }
+        previewCard.visibility = View.GONE
+        clipsCard.visibility = View.GONE
+        captionCard.visibility = View.GONE
+        exportBtn.visibility = View.GONE
+        setBusy(true, "Downloading the video... keep the app open")
+        worker.execute { runPipeline(url) }
+    }
 
-        downloadBtn.isEnabled = false
-        progressBusy()
-        status("Connecting...")
-        log("Downloading... this can take a few minutes. Keep the app open.")
+    private fun runPipeline(url: String) {
+        try {
+            val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "source")
+            dir.mkdirs()
 
-        worker.execute {
-            try {
-                // The yt-dlp bundled with the library is old; YouTube changes
-                // its rules every few months and an old yt-dlp gets 403/SABR
-                // errors. Update it once, before the first download.
-                if (!ClipApp.ytDlpUpdated) {
-                    status("Updating the YouTube tool (first download only)...")
-                    log("Updating yt-dlp (first download only)...")
-                    val st = YoutubeDL.getInstance()
-                        .updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
-                    ClipApp.ytDlpUpdated = true
-                    log("yt-dlp update: $st")
-                }
+            val request = YoutubeDLRequest(url)
+            request.addOption("--no-playlist")
+            request.addOption("--no-mtime")
+            request.addOption(
+                "-f",
+                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b"
+            )
+            request.addOption("--merge-output-format", "mp4")
+            request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
+            YoutubeDL.getInstance().execute(request)
 
-                val maxH = getSharedPreferences("clipper", MODE_PRIVATE)
-                    .getInt("maxHeight", 1080)
-
-                val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "source")
-                dir.mkdirs()
-
-                val request = YoutubeDLRequest(url)
-                request.addOption("--no-playlist")
-                request.addOption("--no-mtime")
-                request.addOption(
-                    "-f",
-                    "bv*[height<=$maxH][ext=mp4]+ba[ext=m4a]/b[height<=$maxH][ext=mp4]/b"
-                )
-                request.addOption("--merge-output-format", "mp4")
-                request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
-
-                // Library API: execute(request, processId, callback(progress, eta, line))
-                YoutubeDL.getInstance().execute(
-                    request,
-                    "download",
-                    { p, eta, _ ->
-                        val pct = p.toInt()
-                        progressTo(pct)
-                        status(if (eta > 0) "Downloading: $pct% (about ${eta}s left)" else "Downloading: $pct%")
-                    }
-                )
-
-                val file = dir.listFiles()
-                    ?.filter { it.isFile && it.extension == "mp4" }
-                    ?.maxByOrNull { it.lastModified() }
-
-                if (file == null) {
-                    progressIdle()
-                    status("Download finished, but no video file was found.")
-                    log("Download finished but no mp4 file was found.")
-                } else {
-                    val mb = file.length() / (1024 * 1024)
-                    log("Done: ${file.name} (${mb} MB)")
-                    progressTo(100)
-                    status("Video ready (${mb} MB). Next: 2. Find best moments.")
-                    useSource(Uri.fromFile(file))
-                }
-            } catch (e: Exception) {
-                progressIdle()
-                val m = (e.message ?: e.toString())
-                log("FAILED: " + m.take(700))
-                status("Download failed. See the log below.")
-            } finally {
-                ui.post { downloadBtn.isEnabled = true }
+            val file = dir.listFiles()
+                ?.filter { it.isFile && it.extension == "mp4" }
+                ?.maxByOrNull { it.lastModified() }
+            if (file == null) {
+                setBusy(false, "Download finished but no video file was found.")
+                return
             }
-        }
-    }
+            log("Downloaded ${file.name} (${file.length() / (1024 * 1024)} MB)")
 
-    private fun pickVideo() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        i.addCategory(Intent.CATEGORY_OPENABLE)
-        i.type = "video/*"
-        startActivityForResult(i, 42)
-    }
+            val uri = Uri.fromFile(file)
+            sourceUri = uri
+            val m = readMeta(uri)
+            meta = m
+            log("Video ${m.width}x${m.height}, ${fmt(m.durationSec)} long")
+            ui.post { showPreview(uri) }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 42 && resultCode == RESULT_OK && data?.data != null) {
-            log("Video picked.")
-            useSource(data.data!!)
+            setStatus("Finding the best moments...")
+            val rms = AudioEnergy.rmsPerSecond(this, uri)
+            if (rms.isEmpty()) {
+                setBusy(false, "This video has no audio, so I can't find moments.")
+                return
+            }
+            val result = ClipPlanner.plan(rms, m.durationSec, 8)
+            if (result.isEmpty()) {
+                setBusy(false, "No strong moments found in this video.")
+                return
+            }
+            plans = result
+            selected = BooleanArray(result.size) { true }
+            ui.post { showPlans() }
+            setBusy(false, "Found ${result.size} moments. Choose a caption style and export.")
+        } catch (e: Exception) {
+            val msg = (e.message ?: e.toString())
+            log("FAILED: " + msg.take(700))
+            setBusy(false, "That didn't work. Open Details to see why.")
         }
-    }
-
-    private fun useSource(uri: Uri) {
-        sourceUri = uri
-        meta = null
-        plans = emptyList()
-        ui.post {
-            videoView.setVideoURI(uri)
-            videoView.setMediaController(MediaController(this))
-            videoView.seekTo(1)
-        }
-        status("Video ready. Next: 2. Find best moments.")
-        log("Source ready. Next: tap \"2. Find best moments\".")
     }
 
     private fun readMeta(uri: Uri): VideoMeta {
@@ -532,110 +519,148 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Step 2: find moments ----------
-
-    private fun findClips() {
-        val src = sourceUri
-        if (src == null) {
-            status("Download or pick a video first.")
-            return
-        }
-        findBtn.isEnabled = false
-        progressBusy()
-        status("Listening for the loudest moments...")
-        log("Analyzing audio... about a minute for a 20 minute video.")
-
-        worker.execute {
-            try {
-                val m = readMeta(src)
-                meta = m
-                log("Video: ${m.width}x${m.height}, ${fmt(m.durationSec)} long")
-
-                val rms = AudioEnergy.rmsPerSecond(this, src)
-                if (rms.isEmpty()) {
-                    progressIdle()
-                    status("No audio track found in this video.")
-                    log("No audio track found in this video.")
-                } else {
-                    val p = getSharedPreferences("clipper", MODE_PRIVATE)
-                    val maxClips = p.getInt("maxClips", 8)
-                    val clipLen = p.getInt("clipLen", 35)
-                    val result = ClipPlanner.plan(rms, m.durationSec, maxClips, clipLen)
-                    plans = result
-                    if (result.isEmpty()) {
-                        progressIdle()
-                        status("No strong moments found.")
-                        log("No strong moments found.")
-                    } else {
-                        progressTo(100)
-                        status("Found ${result.size} moments. Next: 3. Export 9:16 clips.")
-                        log("Found ${result.size} moments (each about ${clipLen}s):")
-                        result.forEachIndexed { idx, cp ->
-                            log("  Clip ${idx + 1}: ${fmt(cp.startSec)} - ${fmt(cp.endSec)}  (score ${"%.2f".format(cp.score)})")
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                progressIdle()
-                log("Analysis failed: " + (e.message ?: e.toString()).take(500))
-                status("Analysis failed. See the log below.")
-            } finally {
-                ui.post { findBtn.isEnabled = true }
-            }
-        }
+    private fun showPreview(uri: Uri) {
+        previewCard.visibility = View.VISIBLE
+        videoView.setVideoURI(uri)
+        videoView.setMediaController(MediaController(this))
+        videoView.seekTo(1)
     }
 
-    // ---------- Step 3: export ----------
+    private fun showPlans() {
+        clipsContainer.removeAllViews()
+        val best = plans.maxOf { it.score }
+        plans.forEachIndexed { idx, p ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.background = rounded(fieldColor, 14)
+            row.setPadding(dp(12), dp(10), dp(8), dp(10))
+
+            val badge = tv("${idx + 1}", 15f, Color.WHITE, true)
+            badge.gravity = Gravity.CENTER
+            badge.background = gradient(12)
+            row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.addView(tv("${fmt(p.startSec)} - ${fmt(p.endSec)}", 15f, Color.WHITE, true))
+            val pct = if (best > 0f) (p.score / best * 100f).toInt() else 0
+            col.addView(tv("Energy $pct%", 12f, mutedColor))
+            val colParams = lp(0, wrapContent, weight = 1f)
+            colParams.leftMargin = dp(12)
+            row.addView(col, colParams)
+
+            val cb = CheckBox(this)
+            cb.isChecked = true
+            cb.setOnCheckedChangeListener { _, checked ->
+                selected[idx] = checked
+                updateExportLabel()
+            }
+            row.addView(cb)
+
+            row.setOnClickListener { previewMoment(p) }
+            clipsContainer.addView(row, lp(matchParent, wrapContent, bottom = 8))
+        }
+        captionCard.visibility = View.VISIBLE
+        exportBtn.visibility = View.VISIBLE
+        clipsCard.visibility = View.VISIBLE
+        updateExportLabel()
+    }
+
+    private fun updateExportLabel() {
+        val n = selected.count { it }
+        exportBtn.text = if (n == 0) "Select a moment" else "Export $n clip" + (if (n > 1) "s" else "")
+    }
+
+    private fun previewMoment(p: ClipPlan) {
+        ui.removeCallbacks(previewStop)
+        videoView.seekTo(p.startSec * 1000)
+        videoView.start()
+        ui.postDelayed(previewStop, (p.endSec - p.startSec) * 1000L)
+    }
+
+    // ---- export ----
 
     private fun exportAll() {
         val src = sourceUri
         val m = meta
-        if (src == null || m == null || plans.isEmpty()) {
-            status("Run \"2. Find best moments\" first.")
+        if (src == null || m == null) return
+        val chosen = plans.filterIndexed { i, _ -> i < selected.size && selected[i] }
+        if (chosen.isEmpty()) {
+            setStatus("Select at least one moment.")
             return
         }
-        exportBtn.isEnabled = false
-        totalClips = plans.size
-        progressTo(0)
         val outDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "clips")
         outDir.mkdirs()
-        exportNext(0, src, m, outDir, System.currentTimeMillis())
+        okCount = 0
+        setBusy(true, "Starting export...")
+        val job = ExportJob(chosen, src, m, outDir, System.currentTimeMillis())
+        worker.execute { exportOne(0, job) }
     }
 
-    private fun exportNext(index: Int, src: Uri, m: VideoMeta, outDir: File, stamp: Long) {
-        if (index >= totalClips) {
-            progressTo(100)
-            status("All $totalClips clips exported. Gallery: Movies/Clipper.")
-            log("All clips exported. Look in the gallery, folder Movies/Clipper.")
-            exportBtn.isEnabled = true
+    /** Runs on the worker thread: fetch captions, then hand over to the main thread to render. */
+    private fun exportOne(idx: Int, job: ExportJob) {
+        if (idx >= job.chosen.size) {
+            setBusy(false, "Done! $okCount clip(s) saved in your gallery, folder Movies/Clipper.")
             return
         }
-        val plan = plans[index]
-        progressTo(index * 100 / totalClips)
-        status("Exporting clip ${index + 1} of $totalClips (${fmt(plan.startSec)} - ${fmt(plan.endSec)})...")
-        log("Exporting clip ${index + 1} of $totalClips...")
-        val out = File(outDir, "clip_${stamp}_${index + 1}.mp4")
+        val plan = job.chosen[idx]
+        var caps: List<Caption> = emptyList()
 
+        if (prefs.getBoolean("captions", true)) {
+            val key = prefs.getString("gemini_key", "") ?: ""
+            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest").ifBlank { "gemini-flash-latest" }
+            if (key.isBlank()) {
+                log("No Gemini key saved, exporting without captions (Settings, top right).")
+            } else {
+                setStatus("Clip ${idx + 1} of ${job.chosen.size}: writing captions...")
+                try {
+                    val wav = ClipAudio.wav16kMono(this, job.src, plan.startSec, plan.endSec)
+                    if (wav != null) {
+                        caps = GeminiCaptions.transcribe(key, model, wav)
+                        log("Clip ${idx + 1}: ${caps.size} caption chunks")
+                    }
+                } catch (e: Exception) {
+                    log("Captions failed: " + (e.message ?: e.toString()).take(300))
+                }
+            }
+        }
+
+        val out = File(job.outDir, "clip_${job.stamp}_${idx + 1}.mp4")
+        ui.post {
+            setStatus("Clip ${idx + 1} of ${job.chosen.size}: rendering 9:16...")
+            renderClip(idx, job, plan, caps, out)
+        }
+    }
+
+    /** Runs on the main thread (Transformer needs it). */
+    private fun renderClip(idx: Int, job: ExportJob, plan: ClipPlan, caps: List<Caption>, out: File) {
+        val style = CAPTION_STYLES[styleIndex]
         try {
-            ClipExporter(this).export(src, plan, m.width, m.height, out) { ok, err ->
+            ClipExporter(this).export(
+                job.src, plan, job.meta.width, job.meta.height, caps, style, out
+            ) { ok, err ->
                 if (ok) {
-                    log("Clip ${index + 1} done (${out.length() / (1024 * 1024)} MB).")
+                    okCount++
+                    log("Clip ${idx + 1} done (${out.length() / (1024 * 1024)} MB)")
                     videoView.setVideoPath(out.absolutePath)
                     videoView.start()
                     worker.execute {
-                        val saved = saveToGallery(out)
-                        if (!saved) log("(could not copy clip ${index + 1} to the gallery)")
+                        saveToGallery(out)
+                        exportOne(idx + 1, job)
                     }
+                } else if (caps.isNotEmpty()) {
+                    log("Caption render failed (" + err.take(200) + "). Retrying without captions.")
+                    out.delete()
+                    renderClip(idx, job, plan, emptyList(), out)
                 } else {
-                    log("Clip ${index + 1} failed: " + err.take(400))
-                    status("Clip ${index + 1} failed, continuing with the rest.")
+                    log("Clip ${idx + 1} failed: " + err.take(300))
+                    worker.execute { exportOne(idx + 1, job) }
                 }
-                exportNext(index + 1, src, m, outDir, stamp)
             }
         } catch (e: Exception) {
-            log("Export crashed: " + (e.message ?: e.toString()).take(400))
-            status("Export crashed. See the log below.")
-            exportBtn.isEnabled = true
+            log("Export crashed: " + (e.message ?: e.toString()).take(300))
+            worker.execute { exportOne(idx + 1, job) }
         }
     }
 

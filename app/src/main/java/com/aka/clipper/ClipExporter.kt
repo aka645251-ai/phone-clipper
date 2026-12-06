@@ -6,17 +6,20 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Crop
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
 import java.io.File
 
 /**
- * Cuts one clip out of the source video, crops it to 9:16 (centre) and exports 1080x1920.
+ * Cuts one clip, crops it to 9:16 (centre), exports 1080x1920 and burns in captions.
  * Must be called from the main thread.
  */
 class ClipExporter(private val context: Context) {
@@ -26,6 +29,8 @@ class ClipExporter(private val context: Context) {
         plan: ClipPlan,
         srcWidth: Int,
         srcHeight: Int,
+        captions: List<Caption>,
+        style: CaptionStyle,
         outFile: File,
         onDone: (Boolean, String) -> Unit
     ) {
@@ -47,6 +52,10 @@ class ClipExporter(private val context: Context) {
             videoEffects.add(Crop(-half, half, -1f, 1f))
         }
         videoEffects.add(Presentation.createForHeight(1920))
+        if (captions.isNotEmpty()) {
+            val overlay = CaptionOverlay(captions, style)
+            videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
+        }
 
         val edited = EditedMediaItem.Builder(mediaItem)
             .setEffects(Effects(listOf(), videoEffects))
