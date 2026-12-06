@@ -25,7 +25,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -72,26 +71,20 @@ class MainActivity : Activity() {
     // ---- views ----
     private lateinit var linkInput: EditText
     private lateinit var getBtn: Button
-    private lateinit var exportBtn: Button
     private lateinit var statusView: TextView
     private lateinit var progress: ProgressBar
     private lateinit var previewCard: LinearLayout
     private lateinit var videoView: VideoView
-    private lateinit var clipsCard: LinearLayout
-    private lateinit var clipsContainer: LinearLayout
     private lateinit var captionCard: LinearLayout
     private lateinit var chipRow: LinearLayout
     private lateinit var captionSwitch: Switch
+    private lateinit var resultsCard: LinearLayout
+    private lateinit var resultsContainer: LinearLayout
     private lateinit var logView: TextView
 
     // ---- state ----
-    private var sourceUri: Uri? = null
-    private var meta: VideoMeta? = null
-    private var plans: List<ClipPlan> = emptyList()
-    private var selected: BooleanArray = BooleanArray(0)
     private var styleIndex = 0
     private var okCount = 0
-    private val previewStop = Runnable { if (videoView.isPlaying) videoView.pause() }
 
     // ---- small helpers ----
 
@@ -173,9 +166,7 @@ class MainActivity : Activity() {
         ui.post {
             progress.visibility = if (busy) View.VISIBLE else View.GONE
             getBtn.isEnabled = !busy
-            exportBtn.isEnabled = !busy
             getBtn.alpha = if (busy) 0.5f else 1f
-            exportBtn.alpha = if (busy) 0.5f else 1f
             if (msg != null) statusView.text = msg
         }
     }
@@ -198,7 +189,7 @@ class MainActivity : Activity() {
         val titleCol = LinearLayout(this)
         titleCol.orientation = LinearLayout.VERTICAL
         titleCol.addView(tv("Clipper", 30f, Color.WHITE, true))
-        titleCol.addView(tv("Paste a link, get ready-to-post clips", 13f, mutedColor))
+        titleCol.addView(tv("Paste a link. Get finished clips.", 13f, mutedColor))
         val gear = tv("\u2699", 26f, Color.WHITE)
         gear.setPadding(dp(14), dp(8), dp(4), dp(8))
         gear.setOnClickListener { showSettings() }
@@ -222,7 +213,7 @@ class MainActivity : Activity() {
         val btnRow = LinearLayout(this)
         btnRow.orientation = LinearLayout.HORIZONTAL
         val pasteBtn = ghostButton("Paste") { pasteLink() }
-        getBtn = primaryButton("Get clips") { getClips() }
+        getBtn = primaryButton("Create clips") { createClips() }
         val getParams = lp(0, wrapContent, weight = 2f)
         getParams.leftMargin = dp(10)
         btnRow.addView(pasteBtn, lp(0, wrapContent, weight = 1f))
@@ -239,38 +230,14 @@ class MainActivity : Activity() {
         linkCard.addView(statusView, lp(matchParent, wrapContent, top = 8))
         root.addView(linkCard, lp(matchParent, wrapContent, bottom = 14))
 
-        // preview card
-        previewCard = card()
-        previewCard.setPadding(dp(8), dp(8), dp(8), dp(8))
-        videoView = VideoView(this)
-        videoView.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
-            }
-        }
-        videoView.clipToOutline = true
-        previewCard.addView(videoView, lp(matchParent, dp(240)))
-        previewCard.visibility = View.GONE
-        root.addView(previewCard, lp(matchParent, wrapContent, bottom = 14))
-
-        // clips card
-        clipsCard = card()
-        clipsCard.addView(tv("Best moments", 18f, Color.WHITE, true))
-        clipsCard.addView(tv("Tap a moment to preview it. Untick the ones you don't want.", 12f, mutedColor), lp(matchParent, wrapContent, top = 2, bottom = 10))
-        clipsContainer = LinearLayout(this)
-        clipsContainer.orientation = LinearLayout.VERTICAL
-        clipsCard.addView(clipsContainer)
-        clipsCard.visibility = View.GONE
-        root.addView(clipsCard, lp(matchParent, wrapContent, bottom = 14))
-
-        // captions card
+        // captions card (choose the look before you start)
         captionCard = card()
         val capHeader = LinearLayout(this)
         capHeader.orientation = LinearLayout.HORIZONTAL
         capHeader.gravity = Gravity.CENTER_VERTICAL
-        capHeader.addView(tv("Captions", 18f, Color.WHITE, true), lp(0, wrapContent, weight = 1f))
+        capHeader.addView(tv("Caption style", 18f, Color.WHITE, true), lp(0, wrapContent, weight = 1f))
         captionSwitch = Switch(this)
-        captionSwitch.text = "Auto"
+        captionSwitch.text = "Auto captions"
         captionSwitch.setTextColor(Color.WHITE)
         captionSwitch.isChecked = prefs.getBoolean("captions", true)
         captionSwitch.setOnCheckedChangeListener { _, checked ->
@@ -284,14 +251,33 @@ class MainActivity : Activity() {
         chipScroll.isHorizontalScrollBarEnabled = false
         chipScroll.addView(chipRow)
         captionCard.addView(chipScroll)
-        captionCard.visibility = View.GONE
         root.addView(captionCard, lp(matchParent, wrapContent, bottom = 14))
+        styleIndex = prefs.getInt("style", 0).coerceIn(0, CAPTION_STYLES.size - 1)
         refreshChips()
 
-        // export
-        exportBtn = primaryButton("Export clips") { exportAll() }
-        exportBtn.visibility = View.GONE
-        root.addView(exportBtn, lp(matchParent, wrapContent, bottom = 14))
+        // preview card
+        previewCard = card()
+        previewCard.setPadding(dp(8), dp(8), dp(8), dp(8))
+        videoView = VideoView(this)
+        videoView.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+            }
+        }
+        videoView.clipToOutline = true
+        previewCard.addView(videoView, lp(matchParent, dp(260)))
+        previewCard.visibility = View.GONE
+        root.addView(previewCard, lp(matchParent, wrapContent, bottom = 14))
+
+        // results card
+        resultsCard = card()
+        resultsCard.addView(tv("Your clips", 18f, Color.WHITE, true))
+        resultsCard.addView(tv("Saved in your gallery, folder Movies/Clipper. Tap one to play.", 12f, mutedColor), lp(matchParent, wrapContent, top = 2, bottom = 10))
+        resultsContainer = LinearLayout(this)
+        resultsContainer.orientation = LinearLayout.VERTICAL
+        resultsCard.addView(resultsContainer)
+        resultsCard.visibility = View.GONE
+        root.addView(resultsCard, lp(matchParent, wrapContent, bottom = 14))
 
         // details
         val detailsToggle = tv("Details", 13f, mutedColor)
@@ -313,6 +299,8 @@ class MainActivity : Activity() {
         if (initErr != null) {
             setStatus("App setup failed. Open Details for the reason.")
             log("Init error: $initErr")
+        } else if ((prefs.getString("gemini_key", "") ?: "").isBlank()) {
+            setStatus("First, add your Gemini key in Settings (top right).")
         } else {
             setStatus("Share a YouTube link to this app, or paste it here.")
         }
@@ -330,7 +318,7 @@ class MainActivity : Activity() {
             val text = i.getStringExtra(Intent.EXTRA_TEXT)
             if (!text.isNullOrBlank()) {
                 linkInput.setText(text.trim())
-                setStatus("Link received. Tap Get clips.")
+                setStatus("Link received. Tap Create clips.")
             }
         }
     }
@@ -360,6 +348,7 @@ class MainActivity : Activity() {
             chip.setPadding(dp(16), dp(10), dp(16), dp(10))
             chip.setOnClickListener {
                 styleIndex = i
+                prefs.edit().putInt("style", i).apply()
                 refreshChips()
             }
             val p = lp(wrapContent, wrapContent)
@@ -376,7 +365,7 @@ class MainActivity : Activity() {
         box.setPadding(dp(20), dp(10), dp(20), dp(4))
 
         val keyField = EditText(this)
-        keyField.hint = "Gemini API key (for auto captions)"
+        keyField.hint = "Gemini API key"
         keyField.setText(prefs.getString("gemini_key", ""))
         keyField.setSingleLine(true)
         keyField.setTextColor(Color.WHITE)
@@ -425,9 +414,9 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // ---- get clips: download + find moments ----
+    // ---- the whole pipeline, one tap ----
 
-    private fun getClips() {
+    private fun createClips() {
         val url = linkInput.text.toString().trim()
         if (url.isEmpty()) {
             setStatus("Paste a YouTube link first.")
@@ -439,9 +428,8 @@ class MainActivity : Activity() {
             return
         }
         previewCard.visibility = View.GONE
-        clipsCard.visibility = View.GONE
-        captionCard.visibility = View.GONE
-        exportBtn.visibility = View.GONE
+        resultsCard.visibility = View.GONE
+        resultsContainer.removeAllViews()
         setBusy(true, "Downloading the video... keep the app open")
         worker.execute { runPipeline(url) }
     }
@@ -472,27 +460,41 @@ class MainActivity : Activity() {
             log("Downloaded ${file.name} (${file.length() / (1024 * 1024)} MB)")
 
             val uri = Uri.fromFile(file)
-            sourceUri = uri
             val m = readMeta(uri)
-            meta = m
             log("Video ${m.width}x${m.height}, ${fmt(m.durationSec)} long")
             ui.post { showPreview(uri) }
 
-            setStatus("Finding the best moments...")
-            val rms = AudioEnergy.rmsPerSecond(this, uri)
-            if (rms.isEmpty()) {
-                setBusy(false, "This video has no audio, so I can't find moments.")
+            val key = prefs.getString("gemini_key", "") ?: ""
+            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
+                .ifBlank { "gemini-flash-latest" }
+
+            var found: List<ClipPlan> = emptyList()
+            if (key.isNotBlank()) {
+                try {
+                    found = MomentFinder.find(this, uri, m.durationSec, key, model) { setStatus(it) }
+                    log("Gemini found ${found.size} moments")
+                } catch (e: Exception) {
+                    log("Moment search failed: " + (e.message ?: e.toString()).take(300))
+                }
+            } else {
+                log("No Gemini key saved, so moments come from loudness only and there are no captions.")
+            }
+
+            if (found.isEmpty()) {
+                setStatus("Picking moments by loudness...")
+                val rms = AudioEnergy.rmsPerSecond(this, uri)
+                found = ClipPlanner.plan(rms, m.durationSec, 8)
+            }
+            if (found.isEmpty()) {
+                setBusy(false, "I couldn't find any good moments in this video.")
                 return
             }
-            val result = ClipPlanner.plan(rms, m.durationSec, 8)
-            if (result.isEmpty()) {
-                setBusy(false, "No strong moments found in this video.")
-                return
-            }
-            plans = result
-            selected = BooleanArray(result.size) { true }
-            ui.post { showPlans() }
-            setBusy(false, "Found ${result.size} moments. Choose a caption style and export.")
+
+            val outDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "clips")
+            outDir.mkdirs()
+            okCount = 0
+            val job = ExportJob(found, uri, m, outDir, System.currentTimeMillis())
+            exportOne(0, job)
         } catch (e: Exception) {
             val msg = (e.message ?: e.toString())
             log("FAILED: " + msg.take(700))
@@ -526,77 +528,7 @@ class MainActivity : Activity() {
         videoView.seekTo(1)
     }
 
-    private fun showPlans() {
-        clipsContainer.removeAllViews()
-        val best = plans.maxOf { it.score }
-        plans.forEachIndexed { idx, p ->
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            row.background = rounded(fieldColor, 14)
-            row.setPadding(dp(12), dp(10), dp(8), dp(10))
-
-            val badge = tv("${idx + 1}", 15f, Color.WHITE, true)
-            badge.gravity = Gravity.CENTER
-            badge.background = gradient(12)
-            row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
-
-            val col = LinearLayout(this)
-            col.orientation = LinearLayout.VERTICAL
-            col.addView(tv("${fmt(p.startSec)} - ${fmt(p.endSec)}", 15f, Color.WHITE, true))
-            val pct = if (best > 0f) (p.score / best * 100f).toInt() else 0
-            col.addView(tv("Energy $pct%", 12f, mutedColor))
-            val colParams = lp(0, wrapContent, weight = 1f)
-            colParams.leftMargin = dp(12)
-            row.addView(col, colParams)
-
-            val cb = CheckBox(this)
-            cb.isChecked = true
-            cb.setOnCheckedChangeListener { _, checked ->
-                selected[idx] = checked
-                updateExportLabel()
-            }
-            row.addView(cb)
-
-            row.setOnClickListener { previewMoment(p) }
-            clipsContainer.addView(row, lp(matchParent, wrapContent, bottom = 8))
-        }
-        captionCard.visibility = View.VISIBLE
-        exportBtn.visibility = View.VISIBLE
-        clipsCard.visibility = View.VISIBLE
-        updateExportLabel()
-    }
-
-    private fun updateExportLabel() {
-        val n = selected.count { it }
-        exportBtn.text = if (n == 0) "Select a moment" else "Export $n clip" + (if (n > 1) "s" else "")
-    }
-
-    private fun previewMoment(p: ClipPlan) {
-        ui.removeCallbacks(previewStop)
-        videoView.seekTo(p.startSec * 1000)
-        videoView.start()
-        ui.postDelayed(previewStop, (p.endSec - p.startSec) * 1000L)
-    }
-
-    // ---- export ----
-
-    private fun exportAll() {
-        val src = sourceUri
-        val m = meta
-        if (src == null || m == null) return
-        val chosen = plans.filterIndexed { i, _ -> i < selected.size && selected[i] }
-        if (chosen.isEmpty()) {
-            setStatus("Select at least one moment.")
-            return
-        }
-        val outDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "clips")
-        outDir.mkdirs()
-        okCount = 0
-        setBusy(true, "Starting export...")
-        val job = ExportJob(chosen, src, m, outDir, System.currentTimeMillis())
-        worker.execute { exportOne(0, job) }
-    }
+    // ---- export, clip after clip ----
 
     /** Runs on the worker thread: fetch captions, then hand over to the main thread to render. */
     private fun exportOne(idx: Int, job: ExportJob) {
@@ -609,7 +541,8 @@ class MainActivity : Activity() {
 
         if (prefs.getBoolean("captions", true)) {
             val key = prefs.getString("gemini_key", "") ?: ""
-            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest").ifBlank { "gemini-flash-latest" }
+            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
+                .ifBlank { "gemini-flash-latest" }
             if (key.isBlank()) {
                 log("No Gemini key saved, exporting without captions (Settings, top right).")
             } else {
@@ -643,8 +576,7 @@ class MainActivity : Activity() {
                 if (ok) {
                     okCount++
                     log("Clip ${idx + 1} done (${out.length() / (1024 * 1024)} MB)")
-                    videoView.setVideoPath(out.absolutePath)
-                    videoView.start()
+                    addResult(idx, plan, out)
                     worker.execute {
                         saveToGallery(out)
                         exportOne(idx + 1, job)
@@ -662,6 +594,46 @@ class MainActivity : Activity() {
             log("Export crashed: " + (e.message ?: e.toString()).take(300))
             worker.execute { exportOne(idx + 1, job) }
         }
+    }
+
+    private fun addResult(idx: Int, plan: ClipPlan, file: File) {
+        resultsCard.visibility = View.VISIBLE
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = rounded(fieldColor, 14)
+        row.setPadding(dp(12), dp(10), dp(12), dp(10))
+
+        val badge = tv("${idx + 1}", 15f, Color.WHITE, true)
+        badge.gravity = Gravity.CENTER
+        badge.background = gradient(12)
+        row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        val title = if (plan.hook.isBlank()) "Clip ${idx + 1}" else plan.hook
+        col.addView(tv(title, 15f, Color.WHITE, true))
+        val detail = if (plan.score > 1f) {
+            "${fmt(plan.startSec)} - ${fmt(plan.endSec)}  \u00B7  viral score ${plan.score.toInt()}/10"
+        } else {
+            "${fmt(plan.startSec)} - ${fmt(plan.endSec)}"
+        }
+        col.addView(tv(detail, 12f, mutedColor))
+        val colParams = lp(0, wrapContent, weight = 1f)
+        colParams.leftMargin = dp(12)
+        row.addView(col, colParams)
+
+        row.setOnClickListener {
+            previewCard.visibility = View.VISIBLE
+            videoView.setVideoPath(file.absolutePath)
+            videoView.start()
+        }
+        resultsContainer.addView(row, lp(matchParent, wrapContent, bottom = 8))
+
+        previewCard.visibility = View.VISIBLE
+        videoView.setVideoPath(file.absolutePath)
+        videoView.start()
     }
 
     private fun saveToGallery(file: File): Boolean {

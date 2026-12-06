@@ -1,6 +1,6 @@
 package com.aka.clipper
 
-data class ClipPlan(val startSec: Int, val endSec: Int, val score: Float)
+data class ClipPlan(val startSec: Int, val endSec: Int, val score: Float, val hook: String = "")
 
 /**
  * Picks the most energetic, non-overlapping windows of the video.
