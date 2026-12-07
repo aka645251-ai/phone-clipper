@@ -39,6 +39,10 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -80,11 +84,13 @@ class MainActivity : Activity() {
     private lateinit var captionSwitch: Switch
     private lateinit var resultsCard: LinearLayout
     private lateinit var resultsContainer: LinearLayout
+    private lateinit var uploadBtn: Button
     private lateinit var logView: TextView
 
     // ---- state ----
     private var styleIndex = 0
     private var okCount = 0
+    private val exported = ArrayList<Pair<ClipPlan, File>>()
 
     // ---- small helpers ----
 
@@ -276,6 +282,9 @@ class MainActivity : Activity() {
         resultsContainer = LinearLayout(this)
         resultsContainer.orientation = LinearLayout.VERTICAL
         resultsCard.addView(resultsContainer)
+        uploadBtn = primaryButton("Upload to YouTube") { showUploadDialog() }
+        uploadBtn.visibility = View.GONE
+        resultsCard.addView(uploadBtn, lp(matchParent, wrapContent, top = 6))
         resultsCard.visibility = View.GONE
         root.addView(resultsCard, lp(matchParent, wrapContent, bottom = 14))
 
@@ -378,18 +387,52 @@ class MainActivity : Activity() {
         modelField.setTextColor(Color.WHITE)
         modelField.setHintTextColor(mutedColor)
 
+        val ytIdField = EditText(this)
+        ytIdField.hint = "YouTube OAuth client ID"
+        ytIdField.setText(prefs.getString("yt_client_id", ""))
+        ytIdField.setSingleLine(true)
+        ytIdField.setTextColor(Color.WHITE)
+        ytIdField.setHintTextColor(mutedColor)
+
+        val ytSecretField = EditText(this)
+        ytSecretField.hint = "YouTube OAuth client secret"
+        ytSecretField.setText(prefs.getString("yt_client_secret", ""))
+        ytSecretField.setSingleLine(true)
+        ytSecretField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        ytSecretField.setTextColor(Color.WHITE)
+        ytSecretField.setHintTextColor(mutedColor)
+
+        val connected = !(prefs.getString("yt_refresh", "") ?: "").isBlank()
+
         box.addView(keyField)
         box.addView(tv("Free key: aistudio.google.com/apikey", 12f, mutedColor), lp(matchParent, wrapContent, bottom = 12))
         box.addView(modelField)
+        box.addView(tv("YouTube", 16f, Color.WHITE, true), lp(matchParent, wrapContent, top = 18, bottom = 4))
+        box.addView(tv(if (connected) "Status: connected" else "Status: not connected", 12f, mutedColor))
+        box.addView(ytIdField)
+        box.addView(ytSecretField)
+        box.addView(
+            tv("In Google Cloud, add this redirect URI to the client: http://127.0.0.1:8765/", 11f, mutedColor),
+            lp(matchParent, wrapContent, bottom = 8)
+        )
+        box.addView(ghostButton("Connect YouTube") {
+            prefs.edit()
+                .putString("yt_client_id", ytIdField.text.toString().trim())
+                .putString("yt_client_secret", ytSecretField.text.toString().trim())
+                .apply()
+            connectYouTube()
+        })
         box.addView(ghostButton("Check my IP") { checkIp() }, lp(matchParent, wrapContent, top = 12))
 
         AlertDialog.Builder(this)
             .setTitle("Settings")
-            .setView(box)
+            .setView(ScrollView(this).also { it.addView(box) })
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
                     .putString("gemini_key", keyField.text.toString().trim())
                     .putString("gemini_model", modelField.text.toString().trim())
+                    .putString("yt_client_id", ytIdField.text.toString().trim())
+                    .putString("yt_client_secret", ytSecretField.text.toString().trim())
                     .apply()
                 setStatus("Settings saved.")
             }
@@ -430,6 +473,8 @@ class MainActivity : Activity() {
         previewCard.visibility = View.GONE
         resultsCard.visibility = View.GONE
         resultsContainer.removeAllViews()
+        exported.clear()
+        uploadBtn.visibility = View.GONE
         setBusy(true, "Downloading the video... keep the app open")
         worker.execute { runPipeline(url) }
     }
@@ -598,6 +643,8 @@ class MainActivity : Activity() {
 
     private fun addResult(idx: Int, plan: ClipPlan, file: File) {
         resultsCard.visibility = View.VISIBLE
+        exported.add(Pair(plan, file))
+        uploadBtn.visibility = View.VISIBLE
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -634,6 +681,110 @@ class MainActivity : Activity() {
         previewCard.visibility = View.VISIBLE
         videoView.setVideoPath(file.absolutePath)
         videoView.start()
+    }
+
+    // ---- YouTube ----
+
+    private fun connectYouTube() {
+        val id = prefs.getString("yt_client_id", "") ?: ""
+        val secret = prefs.getString("yt_client_secret", "") ?: ""
+        if (id.isBlank() || secret.isBlank()) {
+            setStatus("Enter the YouTube client ID and secret first.")
+            return
+        }
+        setStatus("Opening Google sign-in...")
+        Thread {
+            try {
+                val server = YouTubeAuth.startListener()
+                ui.post {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(YouTubeAuth.authUrl(id))))
+                }
+                val code = YouTubeAuth.waitForCode(server)
+                val refresh = YouTubeAuth.exchangeCode(id, secret, code)
+                prefs.edit().putString("yt_refresh", refresh).apply()
+                setStatus("YouTube connected. Now you can upload your clips.")
+                log("YouTube connected")
+            } catch (e: Exception) {
+                setStatus("YouTube sign-in failed. Open Details.")
+                log("YouTube sign-in failed: " + (e.message ?: e.toString()).take(400))
+            }
+        }.start()
+    }
+
+    private fun showUploadDialog() {
+        if (exported.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("Upload to YouTube")
+            .setItems(
+                arrayOf(
+                    "Upload now (public)",
+                    "Schedule: one clip per day at 6 PM, from tomorrow"
+                )
+            ) { _, which -> startUpload(which == 1) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun publishTimes(n: Int): List<String> {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 18)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.000'Z'", Locale.US)
+        f.timeZone = TimeZone.getTimeZone("UTC")
+        val out = ArrayList<String>()
+        for (i in 0 until n) {
+            out.add(f.format(cal.time))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return out
+    }
+
+    private fun startUpload(schedule: Boolean) {
+        val id = prefs.getString("yt_client_id", "") ?: ""
+        val secret = prefs.getString("yt_client_secret", "") ?: ""
+        val refresh = prefs.getString("yt_refresh", "") ?: ""
+        if (id.isBlank() || secret.isBlank() || refresh.isBlank()) {
+            setStatus("Connect YouTube first (Settings, top right).")
+            return
+        }
+        val items = exported.take(6)
+        if (exported.size > 6) {
+            log("YouTube allows about 6 uploads a day, so only the first 6 clips go now.")
+        }
+        setBusy(true, "Uploading to YouTube...")
+        worker.execute {
+            try {
+                val token = YouTubeAuth.accessToken(id, secret, refresh)
+                val times = if (schedule) publishTimes(items.size) else emptyList()
+                var done = 0
+                for (i in items.indices) {
+                    val plan = items[i].first
+                    val file = items[i].second
+                    val base = if (plan.hook.isBlank()) "Clip ${i + 1}" else plan.hook
+                    val title = (base + " #shorts").take(100)
+                    val description = base + "\n\n#shorts"
+                    setStatus("Uploading clip ${i + 1} of ${items.size}...")
+                    try {
+                        val videoId = YouTubeUploader.upload(
+                            token, file, title, description,
+                            if (schedule) times[i] else null
+                        )
+                        done++
+                        log("Uploaded clip ${i + 1}: https://youtu.be/$videoId")
+                    } catch (e: Exception) {
+                        log("Upload of clip ${i + 1} failed: " + (e.message ?: e.toString()).take(400))
+                    }
+                }
+                val tail = if (schedule) " Scheduled one per day from tomorrow 6 PM." else ""
+                setBusy(false, "Uploaded $done of ${items.size}.$tail Check YouTube Studio. If they show as Private, make them Public there.")
+            } catch (e: Exception) {
+                log("YouTube upload failed: " + (e.message ?: e.toString()).take(400))
+                setBusy(false, "Upload failed. Open Details to see why.")
+            }
+        }
     }
 
     private fun saveToGallery(file: File): Boolean {
