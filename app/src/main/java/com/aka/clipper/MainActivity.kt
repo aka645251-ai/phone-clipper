@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -27,11 +28,11 @@ import android.view.ViewOutlineProvider
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.MediaController
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.VideoView
 import com.yausername.youtubedl_android.YoutubeDL
@@ -44,6 +45,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
 
@@ -57,6 +59,16 @@ class MainActivity : Activity() {
         val stamp: Long
     )
 
+    /** One finished clip. `file` is what is shown/uploaded now (plain or with captions). */
+    private class ClipItem(val index: Int, val plan: ClipPlan, val plainFile: File) {
+        var file: File = plainFile
+        var captions: List<Caption>? = null
+        var styleIdx: Int = -1
+        var thumb: Bitmap? = null
+        var subView: TextView? = null
+        var thumbView: ImageView? = null
+    }
+
     // ---- colours ----
     private val bgColor = Color.parseColor("#0B0B10")
     private val cardColor = Color.parseColor("#16161E")
@@ -64,6 +76,7 @@ class MainActivity : Activity() {
     private val mutedColor = Color.parseColor("#9CA3AF")
     private val accent1 = Color.parseColor("#7C3AED")
     private val accent2 = Color.parseColor("#EC4899")
+    private val greenColor = Color.parseColor("#34D399")
 
     private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
     private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -73,24 +86,27 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("clipper", Context.MODE_PRIVATE) }
 
     // ---- views ----
+    private lateinit var rootScroll: ScrollView
     private lateinit var linkInput: EditText
     private lateinit var getBtn: Button
     private lateinit var statusView: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var stepsBox: LinearLayout
+    private val stepViews = ArrayList<TextView>()
+    private val stepNames = listOf("Download video", "Find best moments", "Cut clips")
     private lateinit var previewCard: LinearLayout
     private lateinit var videoView: VideoView
-    private lateinit var captionCard: LinearLayout
-    private lateinit var chipRow: LinearLayout
-    private lateinit var captionSwitch: Switch
+    private lateinit var infoCard: LinearLayout
     private lateinit var resultsCard: LinearLayout
     private lateinit var resultsContainer: LinearLayout
     private lateinit var uploadBtn: Button
     private lateinit var logView: TextView
 
     // ---- state ----
-    private var styleIndex = 0
+    private var srcUri: Uri? = null
+    private var srcMeta: VideoMeta? = null
+    private val clips = ArrayList<ClipItem>()
     private var okCount = 0
-    private val exported = ArrayList<Pair<ClipPlan, File>>()
 
     // ---- small helpers ----
 
@@ -135,6 +151,12 @@ class MainActivity : Activity() {
         return l
     }
 
+    private fun roundOutline(radiusDp: Int): ViewOutlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
+        }
+    }
+
     private fun primaryButton(label: String, action: () -> Unit): Button {
         val b = Button(this)
         b.text = label
@@ -164,6 +186,10 @@ class MainActivity : Activity() {
         ui.post { logView.append(msg + "\n") }
     }
 
+    private fun showDetails() {
+        ui.post { logView.visibility = View.VISIBLE }
+    }
+
     private fun setStatus(msg: String) {
         ui.post { statusView.text = msg }
     }
@@ -173,7 +199,28 @@ class MainActivity : Activity() {
             progress.visibility = if (busy) View.VISIBLE else View.GONE
             getBtn.isEnabled = !busy
             getBtn.alpha = if (busy) 0.5f else 1f
+            rootScroll.keepScreenOn = busy
             if (msg != null) statusView.text = msg
+        }
+    }
+
+    /** cur = index of the step running now (0..2); 3 = everything finished. */
+    private fun setStep(cur: Int) {
+        ui.post {
+            stepsBox.visibility = View.VISIBLE
+            for (i in stepViews.indices) {
+                val t = stepViews[i]
+                if (cur > i) {
+                    t.text = "\u2713  " + stepNames[i]
+                    t.setTextColor(greenColor)
+                } else if (cur == i) {
+                    t.text = "\u25CF  " + stepNames[i]
+                    t.setTextColor(accent2)
+                } else {
+                    t.text = "\u25CB  " + stepNames[i]
+                    t.setTextColor(mutedColor)
+                }
+            }
         }
     }
 
@@ -232,44 +279,26 @@ class MainActivity : Activity() {
         progress.visibility = View.GONE
         linkCard.addView(progress, lp(matchParent, wrapContent, top = 14))
 
+        stepsBox = LinearLayout(this)
+        stepsBox.orientation = LinearLayout.VERTICAL
+        for (name in stepNames) {
+            val t = tv("\u25CB  $name", 14f, mutedColor)
+            t.setPadding(0, dp(3), 0, dp(3))
+            stepViews.add(t)
+            stepsBox.addView(t)
+        }
+        stepsBox.visibility = View.GONE
+        linkCard.addView(stepsBox, lp(matchParent, wrapContent, top = 10))
+
         statusView = tv("", 13f, mutedColor)
         linkCard.addView(statusView, lp(matchParent, wrapContent, top = 8))
         root.addView(linkCard, lp(matchParent, wrapContent, bottom = 14))
-
-        // captions card (choose the look before you start)
-        captionCard = card()
-        val capHeader = LinearLayout(this)
-        capHeader.orientation = LinearLayout.HORIZONTAL
-        capHeader.gravity = Gravity.CENTER_VERTICAL
-        capHeader.addView(tv("Caption style", 18f, Color.WHITE, true), lp(0, wrapContent, weight = 1f))
-        captionSwitch = Switch(this)
-        captionSwitch.text = "Auto captions"
-        captionSwitch.setTextColor(Color.WHITE)
-        captionSwitch.isChecked = prefs.getBoolean("captions", true)
-        captionSwitch.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean("captions", checked).apply()
-        }
-        capHeader.addView(captionSwitch)
-        captionCard.addView(capHeader, lp(matchParent, wrapContent, bottom = 10))
-        chipRow = LinearLayout(this)
-        chipRow.orientation = LinearLayout.HORIZONTAL
-        val chipScroll = HorizontalScrollView(this)
-        chipScroll.isHorizontalScrollBarEnabled = false
-        chipScroll.addView(chipRow)
-        captionCard.addView(chipScroll)
-        root.addView(captionCard, lp(matchParent, wrapContent, bottom = 14))
-        styleIndex = prefs.getInt("style", 0).coerceIn(0, CAPTION_STYLES.size - 1)
-        refreshChips()
 
         // preview card
         previewCard = card()
         previewCard.setPadding(dp(8), dp(8), dp(8), dp(8))
         videoView = VideoView(this)
-        videoView.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
-            }
-        }
+        videoView.outlineProvider = roundOutline(16)
         videoView.clipToOutline = true
         previewCard.addView(videoView, lp(matchParent, dp(260)))
         previewCard.visibility = View.GONE
@@ -278,7 +307,10 @@ class MainActivity : Activity() {
         // results card
         resultsCard = card()
         resultsCard.addView(tv("Your clips", 18f, Color.WHITE, true))
-        resultsCard.addView(tv("Saved in your gallery, folder Movies/Clipper. Tap one to play.", 12f, mutedColor), lp(matchParent, wrapContent, top = 2, bottom = 10))
+        resultsCard.addView(
+            tv("Tap a clip to add captions. All clips are saved in your gallery, folder Movies/Clipper.", 12f, mutedColor),
+            lp(matchParent, wrapContent, top = 2, bottom = 12)
+        )
         resultsContainer = LinearLayout(this)
         resultsContainer.orientation = LinearLayout.VERTICAL
         resultsCard.addView(resultsContainer)
@@ -287,6 +319,31 @@ class MainActivity : Activity() {
         resultsCard.addView(uploadBtn, lp(matchParent, wrapContent, top = 6))
         resultsCard.visibility = View.GONE
         root.addView(resultsCard, lp(matchParent, wrapContent, bottom = 14))
+
+        // how it works (empty state)
+        infoCard = card()
+        infoCard.addView(tv("How it works", 18f, Color.WHITE, true), lp(matchParent, wrapContent, bottom = 10))
+        val infoLines = listOf(
+            "1" to "Paste a YouTube link, or share it to Clipper from the YouTube app.",
+            "2" to "Clipper downloads it and picks the best moments by itself.",
+            "3" to "Tap any finished clip to add captions in your favourite style.",
+            "4" to "Upload to YouTube now, or schedule one clip per day."
+        )
+        for (line in infoLines) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.gravity = Gravity.CENTER_VERTICAL
+            val b = tv(line.first, 13f, Color.WHITE, true)
+            b.gravity = Gravity.CENTER
+            b.background = gradient(10)
+            r.addView(b, LinearLayout.LayoutParams(dp(28), dp(28)))
+            val txt = tv(line.second, 13f, mutedColor)
+            val tp = lp(0, wrapContent, weight = 1f)
+            tp.leftMargin = dp(12)
+            r.addView(txt, tp)
+            infoCard.addView(r, lp(matchParent, wrapContent, bottom = 10))
+        }
+        root.addView(infoCard, lp(matchParent, wrapContent, bottom = 14))
 
         // details
         val detailsToggle = tv("Details", 13f, mutedColor)
@@ -299,15 +356,16 @@ class MainActivity : Activity() {
         root.addView(detailsToggle)
         root.addView(logView)
 
-        val scroll = ScrollView(this)
-        scroll.setBackgroundColor(bgColor)
-        scroll.addView(root)
-        setContentView(scroll)
+        rootScroll = ScrollView(this)
+        rootScroll.setBackgroundColor(bgColor)
+        rootScroll.addView(root)
+        setContentView(rootScroll)
 
         val initErr = ClipApp.initError
         if (initErr != null) {
             setStatus("App setup failed. Open Details for the reason.")
             log("Init error: $initErr")
+            showDetails()
         } else if ((prefs.getString("gemini_key", "") ?: "").isBlank()) {
             setStatus("First, add your Gemini key in Settings (top right).")
         } else {
@@ -342,8 +400,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refreshChips() {
-        chipRow.removeAllViews()
+    // ---- caption style chips (used inside the clip editor) ----
+
+    private fun fillChips(row: LinearLayout, selectedIdx: Int, onPick: (Int) -> Unit) {
+        row.removeAllViews()
         CAPTION_STYLES.forEachIndexed { i, st ->
             val chip = TextView(this)
             chip.text = st.name
@@ -352,17 +412,13 @@ class MainActivity : Activity() {
             chip.typeface = Typeface.create(st.family, if (st.bold) Typeface.BOLD else Typeface.NORMAL)
             val solid = Color.rgb(Color.red(st.boxColor), Color.green(st.boxColor), Color.blue(st.boxColor))
             val bg = rounded(solid, 12)
-            if (i == styleIndex) bg.setStroke(dp(3), accent2) else bg.setStroke(dp(1), Color.parseColor("#3A3F52"))
+            if (i == selectedIdx) bg.setStroke(dp(3), accent2) else bg.setStroke(dp(1), Color.parseColor("#3A3F52"))
             chip.background = bg
             chip.setPadding(dp(16), dp(10), dp(16), dp(10))
-            chip.setOnClickListener {
-                styleIndex = i
-                prefs.edit().putInt("style", i).apply()
-                refreshChips()
-            }
+            chip.setOnClickListener { onPick(i) }
             val p = lp(wrapContent, wrapContent)
             p.rightMargin = dp(10)
-            chipRow.addView(chip, p)
+            row.addView(chip, p)
         }
     }
 
@@ -373,35 +429,21 @@ class MainActivity : Activity() {
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(10), dp(20), dp(4))
 
-        val keyField = EditText(this)
-        keyField.hint = "Gemini API key"
-        keyField.setText(prefs.getString("gemini_key", ""))
-        keyField.setSingleLine(true)
-        keyField.setTextColor(Color.WHITE)
-        keyField.setHintTextColor(mutedColor)
+        fun field(hint: String, value: String?, secret: Boolean = false): EditText {
+            val f = EditText(this)
+            f.hint = hint
+            f.setText(value)
+            f.setSingleLine(true)
+            if (secret) f.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            f.setTextColor(Color.WHITE)
+            f.setHintTextColor(mutedColor)
+            return f
+        }
 
-        val modelField = EditText(this)
-        modelField.hint = "Gemini model"
-        modelField.setText(prefs.getString("gemini_model", "gemini-flash-latest"))
-        modelField.setSingleLine(true)
-        modelField.setTextColor(Color.WHITE)
-        modelField.setHintTextColor(mutedColor)
-
-        val ytIdField = EditText(this)
-        ytIdField.hint = "YouTube OAuth client ID"
-        ytIdField.setText(prefs.getString("yt_client_id", ""))
-        ytIdField.setSingleLine(true)
-        ytIdField.setTextColor(Color.WHITE)
-        ytIdField.setHintTextColor(mutedColor)
-
-        val ytSecretField = EditText(this)
-        ytSecretField.hint = "YouTube OAuth client secret"
-        ytSecretField.setText(prefs.getString("yt_client_secret", ""))
-        ytSecretField.setSingleLine(true)
-        ytSecretField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        ytSecretField.setTextColor(Color.WHITE)
-        ytSecretField.setHintTextColor(mutedColor)
-
+        val keyField = field("Gemini API key", prefs.getString("gemini_key", ""))
+        val modelField = field("Gemini model", prefs.getString("gemini_model", "gemini-flash-latest"))
+        val ytIdField = field("YouTube OAuth client ID", prefs.getString("yt_client_id", ""))
+        val ytSecretField = field("YouTube OAuth client secret", prefs.getString("yt_client_secret", ""), true)
         val connected = !(prefs.getString("yt_refresh", "") ?: "").isBlank()
 
         box.addView(keyField)
@@ -422,7 +464,14 @@ class MainActivity : Activity() {
                 .apply()
             connectYouTube()
         })
-        box.addView(ghostButton("Check my IP") { checkIp() }, lp(matchParent, wrapContent, top = 12))
+        box.addView(ghostButton("Update downloader (yt-dlp)") {
+            setStatus("Updating the downloader...")
+            worker.execute {
+                updateYtDlp(true)
+                setStatus("Downloader update finished. See Details.")
+            }
+        }, lp(matchParent, wrapContent, top = 12))
+        box.addView(ghostButton("Check my IP") { checkIp() }, lp(matchParent, wrapContent, top = 8))
 
         AlertDialog.Builder(this)
             .setTitle("Settings")
@@ -457,6 +506,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Keeps yt-dlp fresh: YouTube changes often and an old yt-dlp stops working. */
+    private fun updateYtDlp(force: Boolean) {
+        val last = prefs.getLong("ytdlp_updated", 0L)
+        if (!force && System.currentTimeMillis() - last < 12L * 3600L * 1000L) return
+        try {
+            setStatus("Updating the downloader...")
+            val st = YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            prefs.edit().putLong("ytdlp_updated", System.currentTimeMillis()).apply()
+            log("yt-dlp update: $st")
+        } catch (e: Exception) {
+            log("yt-dlp update failed: " + (e.message ?: e.toString()).take(300))
+        }
+    }
+
     // ---- the whole pipeline, one tap ----
 
     private fun createClips() {
@@ -468,21 +531,41 @@ class MainActivity : Activity() {
         if (ClipApp.initError != null) {
             setStatus("App setup failed. Open Details for the reason.")
             log("Init error: ${ClipApp.initError}")
+            showDetails()
             return
         }
         previewCard.visibility = View.GONE
         resultsCard.visibility = View.GONE
+        infoCard.visibility = View.GONE
         resultsContainer.removeAllViews()
-        exported.clear()
+        clips.clear()
         uploadBtn.visibility = View.GONE
-        setBusy(true, "Downloading the video... keep the app open")
+        setStep(0)
+        setBusy(true, "Starting...")
         worker.execute { runPipeline(url) }
     }
 
     private fun runPipeline(url: String) {
+        val running = AtomicBoolean(false)
         try {
             val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "source")
             dir.mkdirs()
+
+            updateYtDlp(false)
+
+            setStatus("Downloading the video...")
+            running.set(true)
+            Thread {
+                while (running.get()) {
+                    val bytes = dir.listFiles()?.sumOf { it.length() } ?: 0L
+                    setStatus("Downloading the video... ${bytes / (1024 * 1024)} MB so far")
+                    try {
+                        Thread.sleep(1000)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
+            }.start()
 
             val request = YoutubeDLRequest(url)
             request.addOption("--no-playlist")
@@ -494,11 +577,13 @@ class MainActivity : Activity() {
             request.addOption("--merge-output-format", "mp4")
             request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
             YoutubeDL.getInstance().execute(request)
+            running.set(false)
 
             val file = dir.listFiles()
                 ?.filter { it.isFile && it.extension == "mp4" }
                 ?.maxByOrNull { it.lastModified() }
             if (file == null) {
+                showDetails()
                 setBusy(false, "Download finished but no video file was found.")
                 return
             }
@@ -506,9 +591,12 @@ class MainActivity : Activity() {
 
             val uri = Uri.fromFile(file)
             val m = readMeta(uri)
+            srcUri = uri
+            srcMeta = m
             log("Video ${m.width}x${m.height}, ${fmt(m.durationSec)} long")
             ui.post { showPreview(uri) }
 
+            setStep(1)
             val key = prefs.getString("gemini_key", "") ?: ""
             val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
                 .ifBlank { "gemini-flash-latest" }
@@ -522,7 +610,7 @@ class MainActivity : Activity() {
                     log("Moment search failed: " + (e.message ?: e.toString()).take(300))
                 }
             } else {
-                log("No Gemini key saved, so moments come from loudness only and there are no captions.")
+                log("No Gemini key saved, so moments come from loudness only.")
             }
 
             if (found.isEmpty()) {
@@ -535,15 +623,18 @@ class MainActivity : Activity() {
                 return
             }
 
+            setStep(2)
             val outDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "clips")
             outDir.mkdirs()
             okCount = 0
-            val job = ExportJob(found, uri, m, outDir, System.currentTimeMillis())
-            exportOne(0, job)
+            exportOne(0, ExportJob(found, uri, m, outDir, System.currentTimeMillis()))
         } catch (e: Exception) {
+            running.set(false)
             val msg = (e.message ?: e.toString())
-            log("FAILED: " + msg.take(700))
-            setBusy(false, "That didn't work. Open Details to see why.")
+            log("FAILED: " + msg.take(1500))
+            showDetails()
+            val firstError = msg.lineSequence().firstOrNull { it.contains("ERROR") } ?: msg.lineSequence().firstOrNull() ?: msg
+            setBusy(false, "Failed: " + firstError.take(160))
         }
     }
 
@@ -566,6 +657,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun makeThumb(file: File): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(file.absolutePath)
+            r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (e: Exception) {
+            null
+        } finally {
+            r.release()
+        }
+    }
+
     private fun showPreview(uri: Uri) {
         previewCard.visibility = View.VISIBLE
         videoView.setVideoURI(uri)
@@ -573,63 +676,45 @@ class MainActivity : Activity() {
         videoView.seekTo(1)
     }
 
-    // ---- export, clip after clip ----
+    private fun playInPreview(file: File) {
+        previewCard.visibility = View.VISIBLE
+        videoView.setVideoPath(file.absolutePath)
+        videoView.start()
+    }
 
-    /** Runs on the worker thread: fetch captions, then hand over to the main thread to render. */
+    // ---- cutting the clips (plain, no captions), one after another ----
+
+    /** Worker thread. */
     private fun exportOne(idx: Int, job: ExportJob) {
         if (idx >= job.chosen.size) {
-            setBusy(false, "Done! $okCount clip(s) saved in your gallery, folder Movies/Clipper.")
+            setStep(3)
+            setBusy(false, "Done! $okCount clip(s) ready. Tap a clip to add captions.")
             return
         }
         val plan = job.chosen[idx]
-        var caps: List<Caption> = emptyList()
-
-        if (prefs.getBoolean("captions", true)) {
-            val key = prefs.getString("gemini_key", "") ?: ""
-            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
-                .ifBlank { "gemini-flash-latest" }
-            if (key.isBlank()) {
-                log("No Gemini key saved, exporting without captions (Settings, top right).")
-            } else {
-                setStatus("Clip ${idx + 1} of ${job.chosen.size}: writing captions...")
-                try {
-                    val wav = ClipAudio.wav16kMono(this, job.src, plan.startSec, plan.endSec)
-                    if (wav != null) {
-                        caps = GeminiCaptions.transcribe(key, model, wav)
-                        log("Clip ${idx + 1}: ${caps.size} caption chunks")
-                    }
-                } catch (e: Exception) {
-                    log("Captions failed: " + (e.message ?: e.toString()).take(300))
-                }
-            }
-        }
-
         val out = File(job.outDir, "clip_${job.stamp}_${idx + 1}.mp4")
-        ui.post {
-            setStatus("Clip ${idx + 1} of ${job.chosen.size}: rendering 9:16...")
-            renderClip(idx, job, plan, caps, out)
-        }
+        setStatus("Cutting clip ${idx + 1} of ${job.chosen.size}...")
+        ui.post { renderClip(idx, job, plan, out) }
     }
 
-    /** Runs on the main thread (Transformer needs it). */
-    private fun renderClip(idx: Int, job: ExportJob, plan: ClipPlan, caps: List<Caption>, out: File) {
-        val style = CAPTION_STYLES[styleIndex]
+    /** Main thread (Transformer needs it). */
+    private fun renderClip(idx: Int, job: ExportJob, plan: ClipPlan, out: File) {
         try {
             ClipExporter(this).export(
-                job.src, plan, job.meta.width, job.meta.height, caps, style, out
+                job.src, plan, job.meta.width, job.meta.height, emptyList(), CAPTION_STYLES[0], out
             ) { ok, err ->
                 if (ok) {
                     okCount++
                     log("Clip ${idx + 1} done (${out.length() / (1024 * 1024)} MB)")
-                    addResult(idx, plan, out)
+                    val item = ClipItem(idx, plan, out)
+                    clips.add(item)
+                    if (idx == 0) playInPreview(out)
                     worker.execute {
+                        item.thumb = makeThumb(out)
+                        ui.post { addClipCard(item) }
                         saveToGallery(out)
                         exportOne(idx + 1, job)
                     }
-                } else if (caps.isNotEmpty()) {
-                    log("Caption render failed (" + err.take(200) + "). Retrying without captions.")
-                    out.delete()
-                    renderClip(idx, job, plan, emptyList(), out)
                 } else {
                     log("Clip ${idx + 1} failed: " + err.take(300))
                     worker.execute { exportOne(idx + 1, job) }
@@ -641,46 +726,177 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addResult(idx: Int, plan: ClipPlan, file: File) {
+    // ---- clip cards ----
+
+    private fun subtitleOf(item: ClipItem): String {
+        val p = item.plan
+        val score = if (p.score > 1f) "  \u00B7  viral ${p.score.toInt()}/10" else ""
+        val cap = if (item.styleIdx >= 0) "Captions: ${CAPTION_STYLES[item.styleIdx].name}" else "No captions yet"
+        return "${fmt(p.startSec)} - ${fmt(p.endSec)}$score\n$cap"
+    }
+
+    private fun addClipCard(item: ClipItem) {
         resultsCard.visibility = View.VISIBLE
-        exported.add(Pair(plan, file))
         uploadBtn.visibility = View.VISIBLE
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.background = rounded(fieldColor, 14)
-        row.setPadding(dp(12), dp(10), dp(12), dp(10))
+        row.background = rounded(fieldColor, 16)
+        row.setPadding(dp(10), dp(10), dp(12), dp(10))
 
-        val badge = tv("${idx + 1}", 15f, Color.WHITE, true)
-        badge.gravity = Gravity.CENTER
-        badge.background = gradient(12)
-        row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val img = ImageView(this)
+        img.scaleType = ImageView.ScaleType.CENTER_CROP
+        img.outlineProvider = roundOutline(12)
+        img.clipToOutline = true
+        img.setBackgroundColor(cardColor)
+        val th = item.thumb
+        if (th != null) img.setImageBitmap(th)
+        row.addView(img, LinearLayout.LayoutParams(dp(64), dp(114)))
+        item.thumbView = img
 
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        val title = if (plan.hook.isBlank()) "Clip ${idx + 1}" else plan.hook
+        val title = if (item.plan.hook.isBlank()) "Clip ${item.index + 1}" else item.plan.hook
         col.addView(tv(title, 15f, Color.WHITE, true))
-        val detail = if (plan.score > 1f) {
-            "${fmt(plan.startSec)} - ${fmt(plan.endSec)}  \u00B7  viral score ${plan.score.toInt()}/10"
-        } else {
-            "${fmt(plan.startSec)} - ${fmt(plan.endSec)}"
-        }
-        col.addView(tv(detail, 12f, mutedColor))
+        val sub = tv(subtitleOf(item), 12f, mutedColor)
+        sub.setPadding(0, dp(4), 0, dp(6))
+        col.addView(sub)
+        col.addView(tv("Tap to edit captions  \u203A", 12f, accent2, true))
+        item.subView = sub
         val colParams = lp(0, wrapContent, weight = 1f)
         colParams.leftMargin = dp(12)
         row.addView(col, colParams)
 
-        row.setOnClickListener {
-            previewCard.visibility = View.VISIBLE
-            videoView.setVideoPath(file.absolutePath)
-            videoView.start()
-        }
-        resultsContainer.addView(row, lp(matchParent, wrapContent, bottom = 8))
+        row.setOnClickListener { showClipEditor(item) }
+        resultsContainer.addView(row, lp(matchParent, wrapContent, bottom = 10))
+    }
 
-        previewCard.visibility = View.VISIBLE
-        videoView.setVideoPath(file.absolutePath)
-        videoView.start()
+    private fun refreshCard(item: ClipItem) {
+        item.subView?.text = subtitleOf(item)
+        val t = makeThumb(item.file)
+        if (t != null) {
+            item.thumb = t
+            item.thumbView?.setImageBitmap(t)
+        }
+    }
+
+    // ---- clip editor: caption styles ----
+
+    private fun showClipEditor(item: ClipItem) {
+        var chosen = if (item.styleIdx >= 0) item.styleIdx else prefs.getInt("style", 0).coerceIn(0, CAPTION_STYLES.size - 1)
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(16), dp(12), dp(16), dp(4))
+
+        val vv = VideoView(this)
+        vv.outlineProvider = roundOutline(16)
+        vv.clipToOutline = true
+        vv.setVideoPath(item.file.absolutePath)
+        vv.setOnPreparedListener { mp -> mp.isLooping = true }
+        vv.start()
+        box.addView(vv, lp(matchParent, dp(330)))
+
+        box.addView(tv("Caption style", 16f, Color.WHITE, true), lp(matchParent, wrapContent, top = 16, bottom = 8))
+        val chipRow = LinearLayout(this)
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        val chipScroll = HorizontalScrollView(this)
+        chipScroll.isHorizontalScrollBarEnabled = false
+        chipScroll.addView(chipRow)
+        box.addView(chipScroll)
+
+        lateinit var refresh: () -> Unit
+        refresh = {
+            fillChips(chipRow, chosen) { i ->
+                chosen = i
+                refresh()
+            }
+        }
+        refresh()
+
+        val dlg = AlertDialog.Builder(this)
+            .setView(ScrollView(this).also { it.addView(box) })
+            .setNegativeButton("Close", null)
+            .create()
+
+        box.addView(primaryButton("Add captions") {
+            dlg.dismiss()
+            applyCaptions(item, chosen)
+        }, lp(matchParent, wrapContent, top = 16))
+        if (item.styleIdx >= 0) {
+            box.addView(ghostButton("Remove captions") {
+                dlg.dismiss()
+                item.file = item.plainFile
+                item.styleIdx = -1
+                refreshCard(item)
+                setStatus("Captions removed from clip ${item.index + 1}.")
+            }, lp(matchParent, wrapContent, top = 8))
+        }
+        dlg.show()
+    }
+
+    private fun applyCaptions(item: ClipItem, styleIdx: Int) {
+        val key = prefs.getString("gemini_key", "") ?: ""
+        val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
+            .ifBlank { "gemini-flash-latest" }
+        val src = srcUri
+        val m = srcMeta
+        if (key.isBlank()) {
+            setStatus("Add your Gemini key in Settings first, then try again.")
+            return
+        }
+        if (src == null || m == null) {
+            setStatus("The source video is gone. Create the clips again.")
+            return
+        }
+        setBusy(true, "Writing captions for clip ${item.index + 1}...")
+        worker.execute {
+            try {
+                var caps = item.captions
+                if (caps == null) {
+                    val wav = ClipAudio.wav16kMono(this, src, item.plan.startSec, item.plan.endSec)
+                    caps = if (wav != null) GeminiCaptions.transcribe(key, model, wav) else emptyList()
+                    item.captions = caps
+                }
+                val finalCaps: List<Caption> = caps
+                if (finalCaps.isEmpty()) {
+                    setBusy(false, "No speech found in this clip, so there is nothing to caption.")
+                } else {
+                    val out = File(item.plainFile.parentFile, item.plainFile.nameWithoutExtension + "_cap${styleIdx}.mp4")
+                    ui.post {
+                        setStatus("Adding captions to the video...")
+                        try {
+                            ClipExporter(this).export(
+                                src, item.plan, m.width, m.height, finalCaps, CAPTION_STYLES[styleIdx], out
+                            ) { ok, err ->
+                                if (ok) {
+                                    item.file = out
+                                    item.styleIdx = styleIdx
+                                    prefs.edit().putInt("style", styleIdx).apply()
+                                    refreshCard(item)
+                                    playInPreview(out)
+                                    worker.execute { saveToGallery(out) }
+                                    setBusy(false, "Captions added to clip ${item.index + 1}.")
+                                } else {
+                                    log("Caption render failed: " + err.take(300))
+                                    showDetails()
+                                    setBusy(false, "Couldn't add captions. Open Details.")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            log("Caption render crashed: " + (e.message ?: e.toString()).take(300))
+                            showDetails()
+                            setBusy(false, "Couldn't add captions. Open Details.")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                log("Captions failed: " + (e.message ?: e.toString()).take(400))
+                showDetails()
+                setBusy(false, "Couldn't write captions. Open Details.")
+            }
+        }
     }
 
     // ---- YouTube ----
@@ -712,7 +928,7 @@ class MainActivity : Activity() {
     }
 
     private fun showUploadDialog() {
-        if (exported.isEmpty()) return
+        if (clips.isEmpty()) return
         AlertDialog.Builder(this)
             .setTitle("Upload to YouTube")
             .setItems(
@@ -750,8 +966,8 @@ class MainActivity : Activity() {
             setStatus("Connect YouTube first (Settings, top right).")
             return
         }
-        val items = exported.take(6)
-        if (exported.size > 6) {
+        val items = clips.take(6)
+        if (clips.size > 6) {
             log("YouTube allows about 6 uploads a day, so only the first 6 clips go now.")
         }
         setBusy(true, "Uploading to YouTube...")
@@ -761,8 +977,8 @@ class MainActivity : Activity() {
                 val times = if (schedule) publishTimes(items.size) else emptyList()
                 var done = 0
                 for (i in items.indices) {
-                    val plan = items[i].first
-                    val file = items[i].second
+                    val plan = items[i].plan
+                    val file = items[i].file
                     val base = if (plan.hook.isBlank()) "Clip ${i + 1}" else plan.hook
                     val title = (base + " #shorts").take(100)
                     val description = base + "\n\n#shorts"
