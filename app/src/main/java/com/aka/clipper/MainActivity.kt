@@ -93,7 +93,7 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var stepsBox: LinearLayout
     private val stepViews = ArrayList<TextView>()
-    private val stepNames = listOf("Download video", "Find best moments", "Cut clips")
+    private val stepNames = listOf("Prepare audio", "Find moments + get video", "Cut clips")
     private lateinit var previewCard: LinearLayout
     private lateinit var videoView: VideoView
     private lateinit var infoCard: LinearLayout
@@ -190,8 +190,18 @@ class MainActivity : Activity() {
         ui.post { logView.visibility = View.VISIBLE }
     }
 
+    @Volatile private var mainStatus = ""
+    @Volatile private var dlStatus = ""
+
+    private fun renderStatus() {
+        ui.post {
+            statusView.text = if (dlStatus.isBlank()) mainStatus else mainStatus + "\n" + dlStatus
+        }
+    }
+
     private fun setStatus(msg: String) {
-        ui.post { statusView.text = msg }
+        mainStatus = msg
+        renderStatus()
     }
 
     private fun setBusy(busy: Boolean, msg: String? = null) {
@@ -200,7 +210,9 @@ class MainActivity : Activity() {
             getBtn.isEnabled = !busy
             getBtn.alpha = if (busy) 0.5f else 1f
             rootScroll.keepScreenOn = busy
-            if (msg != null) statusView.text = msg
+            if (!busy) dlStatus = ""
+            if (msg != null) mainStatus = msg
+            statusView.text = if (dlStatus.isBlank()) mainStatus else mainStatus + "\n" + dlStatus
         }
     }
 
@@ -211,13 +223,13 @@ class MainActivity : Activity() {
             for (i in stepViews.indices) {
                 val t = stepViews[i]
                 if (cur > i) {
-                    t.text = "\u2713  " + stepNames[i]
+                    t.text = "✓  " + stepNames[i]
                     t.setTextColor(greenColor)
                 } else if (cur == i) {
-                    t.text = "\u25CF  " + stepNames[i]
+                    t.text = "●  " + stepNames[i]
                     t.setTextColor(accent2)
                 } else {
-                    t.text = "\u25CB  " + stepNames[i]
+                    t.text = "○  " + stepNames[i]
                     t.setTextColor(mutedColor)
                 }
             }
@@ -241,9 +253,9 @@ class MainActivity : Activity() {
         header.gravity = Gravity.CENTER_VERTICAL
         val titleCol = LinearLayout(this)
         titleCol.orientation = LinearLayout.VERTICAL
-        titleCol.addView(tv("Clipper", 30f, Color.WHITE, true))
+        titleCol.addView(tv("आकाश क्लिप", 30f, Color.WHITE, true))
         titleCol.addView(tv("Paste a link. Get finished clips.", 13f, mutedColor))
-        val gear = tv("\u2699", 26f, Color.WHITE)
+        val gear = tv("⚙", 26f, Color.WHITE)
         gear.setPadding(dp(14), dp(8), dp(4), dp(8))
         gear.setOnClickListener { showSettings() }
         header.addView(titleCol, lp(0, wrapContent, weight = 1f))
@@ -282,7 +294,7 @@ class MainActivity : Activity() {
         stepsBox = LinearLayout(this)
         stepsBox.orientation = LinearLayout.VERTICAL
         for (name in stepNames) {
-            val t = tv("\u25CB  $name", 14f, mutedColor)
+            val t = tv("○  $name", 14f, mutedColor)
             t.setPadding(0, dp(3), 0, dp(3))
             stepViews.add(t)
             stepsBox.addView(t)
@@ -308,7 +320,7 @@ class MainActivity : Activity() {
         resultsCard = card()
         resultsCard.addView(tv("Your clips", 18f, Color.WHITE, true))
         resultsCard.addView(
-            tv("Tap a clip to add captions. All clips are saved in your gallery, folder Movies/Clipper.", 12f, mutedColor),
+            tv("Tap a clip to add captions. Press Save to put a clip in your gallery (Movies/Clipper).", 12f, mutedColor),
             lp(matchParent, wrapContent, top = 2, bottom = 12)
         )
         resultsContainer = LinearLayout(this)
@@ -545,20 +557,41 @@ class MainActivity : Activity() {
         worker.execute { runPipeline(url) }
     }
 
+    private fun downloadWithOptions(
+        url: String, dir: File, outName: String, format: String, useAria: Boolean, merge: Boolean
+    ) {
+        val req = YoutubeDLRequest(url)
+        req.addOption("--no-playlist")
+        req.addOption("--no-mtime")
+        req.addOption("-f", format)
+        if (merge) req.addOption("--merge-output-format", "mp4")
+        if (useAria) req.addOption("--downloader", "libaria2c.so")
+        req.addOption("-o", dir.absolutePath + "/" + outName)
+        YoutubeDL.getInstance().execute(req)
+    }
+
+    private fun newestFile(dir: File, marker: String, exts: Set<String>): File? =
+        dir.listFiles()
+            ?.filter { it.isFile && it.name.contains(marker) && it.extension in exts }
+            ?.maxByOrNull { it.lastModified() }
+
     private fun runPipeline(url: String) {
         val running = AtomicBoolean(false)
         try {
             val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "source")
             dir.mkdirs()
+            dir.listFiles()?.forEach {
+                if (System.currentTimeMillis() - it.lastModified() > 2L * 86400000L) it.delete()
+            }
 
             updateYtDlp(false)
 
-            setStatus("Downloading the video...")
             running.set(true)
             Thread {
                 while (running.get()) {
                     val bytes = dir.listFiles()?.sumOf { it.length() } ?: 0L
-                    setStatus("Downloading the video... ${bytes / (1024 * 1024)} MB so far")
+                    dlStatus = "Downloaded so far: ${bytes / (1024 * 1024)} MB"
+                    renderStatus()
                     try {
                         Thread.sleep(1000)
                     } catch (e: InterruptedException) {
@@ -567,21 +600,76 @@ class MainActivity : Activity() {
                 }
             }.start()
 
-            val request = YoutubeDLRequest(url)
-            request.addOption("--no-playlist")
-            request.addOption("--no-mtime")
-            request.addOption(
-                "-f",
-                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b"
-            )
-            request.addOption("--merge-output-format", "mp4")
-            request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
-            YoutubeDL.getInstance().execute(request)
-            running.set(false)
+            // 1. the audio first: small and quick, enough to find the moments
+            setStatus("Getting the audio...")
+            downloadWithOptions(url, dir, "%(id)s_audio.%(ext)s", "ba[ext=m4a]/ba", false, false)
+            val audio = newestFile(dir, "_audio.", setOf("m4a", "webm", "opus", "ogg", "aac", "mp3"))
+            if (audio == null) {
+                running.set(false)
+                showDetails()
+                setBusy(false, "Couldn't get the audio of this video.")
+                return
+            }
+            val aUri = Uri.fromFile(audio)
+            val durationSec = readMeta(aUri).durationSec
+            log("Audio ready, the video is ${fmt(durationSec)} long")
 
-            val file = dir.listFiles()
-                ?.filter { it.isFile && it.extension == "mp4" }
-                ?.maxByOrNull { it.lastModified() }
+            // 2. the video downloads in the background while Gemini listens to the audio
+            val height = if (durationSec > 15 * 60) 720 else 1080
+            val format = "bv*[height<=$height][ext=mp4]+ba[ext=m4a]/b[height<=$height][ext=mp4]/b"
+            var videoError: Throwable? = null
+            val vThread = Thread {
+                try {
+                    try {
+                        downloadWithOptions(url, dir, "%(id)s_video.%(ext)s", format, ClipApp.aria2Ready, true)
+                    } catch (e: Exception) {
+                        if (!ClipApp.aria2Ready) throw e
+                        log("Fast downloader failed, trying the normal way: " + (e.message ?: "").take(120))
+                        downloadWithOptions(url, dir, "%(id)s_video.%(ext)s", format, false, true)
+                    }
+                } catch (t: Throwable) {
+                    videoError = t
+                }
+            }
+            vThread.start()
+
+            setStep(1)
+            setStatus("Finding the best moments...")
+            val key = prefs.getString("gemini_key", "") ?: ""
+            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
+                .ifBlank { "gemini-flash-latest" }
+
+            var found: List<ClipPlan> = emptyList()
+            if (key.isNotBlank()) {
+                try {
+                    found = MomentFinder.find(this, aUri, durationSec, key, model) { setStatus(it) }
+                    log("Gemini found ${found.size} moments")
+                } catch (e: Exception) {
+                    log("Moment search failed: " + (e.message ?: e.toString()).take(300))
+                }
+            } else {
+                log("No Gemini key saved, so moments come from loudness only.")
+            }
+
+            if (found.isEmpty()) {
+                setStatus("Picking moments by loudness... about a minute")
+                val rms = AudioEnergy.rmsPerSecond(this, aUri)
+                found = ClipPlanner.plan(rms, durationSec, 8)
+            }
+            if (found.isEmpty()) {
+                running.set(false)
+                setBusy(false, "I couldn't find any good moments in this video.")
+                return
+            }
+
+            setStatus("Moments found. Finishing the video download...")
+            vThread.join()
+            running.set(false)
+            dlStatus = ""
+            val vErr = videoError
+            if (vErr != null) throw RuntimeException(vErr.message ?: vErr.toString())
+
+            val file = newestFile(dir, "_video.", setOf("mp4", "mkv", "webm"))
             if (file == null) {
                 showDetails()
                 setBusy(false, "Download finished but no video file was found.")
@@ -595,33 +683,6 @@ class MainActivity : Activity() {
             srcMeta = m
             log("Video ${m.width}x${m.height}, ${fmt(m.durationSec)} long")
             ui.post { showPreview(uri) }
-
-            setStep(1)
-            val key = prefs.getString("gemini_key", "") ?: ""
-            val model = (prefs.getString("gemini_model", "gemini-flash-latest") ?: "gemini-flash-latest")
-                .ifBlank { "gemini-flash-latest" }
-
-            var found: List<ClipPlan> = emptyList()
-            if (key.isNotBlank()) {
-                try {
-                    found = MomentFinder.find(this, uri, m.durationSec, key, model) { setStatus(it) }
-                    log("Gemini found ${found.size} moments")
-                } catch (e: Exception) {
-                    log("Moment search failed: " + (e.message ?: e.toString()).take(300))
-                }
-            } else {
-                log("No Gemini key saved, so moments come from loudness only.")
-            }
-
-            if (found.isEmpty()) {
-                setStatus("Picking moments by loudness...")
-                val rms = AudioEnergy.rmsPerSecond(this, uri)
-                found = ClipPlanner.plan(rms, m.durationSec, 8)
-            }
-            if (found.isEmpty()) {
-                setBusy(false, "I couldn't find any good moments in this video.")
-                return
-            }
 
             setStep(2)
             val outDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "clips")
@@ -688,7 +749,7 @@ class MainActivity : Activity() {
     private fun exportOne(idx: Int, job: ExportJob) {
         if (idx >= job.chosen.size) {
             setStep(3)
-            setBusy(false, "Done! $okCount clip(s) ready. Tap a clip to add captions.")
+            setBusy(false, "Done! $okCount clip(s) ready. Tap a clip to add captions, or press Save to keep it in your gallery.")
             return
         }
         val plan = job.chosen[idx]
@@ -712,7 +773,6 @@ class MainActivity : Activity() {
                     worker.execute {
                         item.thumb = makeThumb(out)
                         ui.post { addClipCard(item) }
-                        saveToGallery(out)
                         exportOne(idx + 1, job)
                     }
                 } else {
@@ -730,7 +790,7 @@ class MainActivity : Activity() {
 
     private fun subtitleOf(item: ClipItem): String {
         val p = item.plan
-        val score = if (p.score > 1f) "  \u00B7  viral ${p.score.toInt()}/10" else ""
+        val score = if (p.score > 1f) "  ·  viral ${p.score.toInt()}/10" else ""
         val cap = if (item.styleIdx >= 0) "Captions: ${CAPTION_STYLES[item.styleIdx].name}" else "No captions yet"
         return "${fmt(p.startSec)} - ${fmt(p.endSec)}$score\n$cap"
     }
@@ -762,11 +822,17 @@ class MainActivity : Activity() {
         val sub = tv(subtitleOf(item), 12f, mutedColor)
         sub.setPadding(0, dp(4), 0, dp(6))
         col.addView(sub)
-        col.addView(tv("Tap to edit captions  \u203A", 12f, accent2, true))
+        col.addView(tv("Tap to edit captions  ›", 12f, accent2, true))
         item.subView = sub
         val colParams = lp(0, wrapContent, weight = 1f)
         colParams.leftMargin = dp(12)
         row.addView(col, colParams)
+
+        val saveChip = tv("Save", 13f, Color.WHITE, true)
+        saveChip.background = gradient(12)
+        saveChip.setPadding(dp(14), dp(8), dp(14), dp(8))
+        saveChip.setOnClickListener { saveClipToGallery(item) }
+        row.addView(saveChip)
 
         row.setOnClickListener { showClipEditor(item) }
         resultsContainer.addView(row, lp(matchParent, wrapContent, bottom = 10))
@@ -824,6 +890,10 @@ class MainActivity : Activity() {
             dlg.dismiss()
             applyCaptions(item, chosen)
         }, lp(matchParent, wrapContent, top = 16))
+        box.addView(ghostButton("Save to my phone (gallery)") {
+            dlg.dismiss()
+            saveClipToGallery(item)
+        }, lp(matchParent, wrapContent, top = 8))
         if (item.styleIdx >= 0) {
             box.addView(ghostButton("Remove captions") {
                 dlg.dismiss()
@@ -856,7 +926,7 @@ class MainActivity : Activity() {
                 var caps = item.captions
                 if (caps == null) {
                     val wav = ClipAudio.wav16kMono(this, src, item.plan.startSec, item.plan.endSec)
-                    caps = if (wav != null) GeminiCaptions.transcribe(key, model, wav) else emptyList()
+                    caps = if (wav != null) GeminiCaptions.transcribe(key, model, wav) { setStatus(it) } else emptyList()
                     item.captions = caps
                 }
                 val finalCaps: List<Caption> = caps
@@ -876,7 +946,6 @@ class MainActivity : Activity() {
                                     prefs.edit().putInt("style", styleIdx).apply()
                                     refreshCard(item)
                                     playInPreview(out)
-                                    worker.execute { saveToGallery(out) }
                                     setBusy(false, "Captions added to clip ${item.index + 1}.")
                                 } else {
                                     log("Caption render failed: " + err.take(300))
@@ -999,6 +1068,18 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 log("YouTube upload failed: " + (e.message ?: e.toString()).take(400))
                 setBusy(false, "Upload failed. Open Details to see why.")
+            }
+        }
+    }
+
+    private fun saveClipToGallery(item: ClipItem) {
+        setStatus("Saving clip ${item.index + 1} to your gallery...")
+        worker.execute {
+            val ok = saveToGallery(item.file)
+            if (ok) {
+                setStatus("Clip ${item.index + 1} saved. Open your gallery, folder Movies/Clipper.")
+            } else {
+                setStatus("Couldn't save clip ${item.index + 1} to the gallery.")
             }
         }
     }

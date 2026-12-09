@@ -36,14 +36,22 @@ object MomentFinder {
         onProgress: (String) -> Unit
     ): List<ClipPlan> {
         val all = ArrayList<ClipPlan>()
+        var failures = 0
+        var lastError: Exception? = null
         var start = 0
         while (start < durationSec) {
             val end = minOf(durationSec, start + CHUNK_SEC)
             onProgress("Listening to ${fmt(start)} - ${fmt(end)} of the video...")
             val wav = ClipAudio.wav16kMono(context, uri, start, end)
             if (wav != null) {
-                val arr = GeminiClient.askAboutAudio(apiKey, model, PROMPT, wav)
-                for (i in 0 until arr.length()) {
+                var arr: org.json.JSONArray? = null
+                try {
+                    arr = GeminiClient.askAboutAudio(apiKey, model, PROMPT, wav, onProgress)
+                } catch (e: Exception) {
+                    failures++
+                    lastError = e
+                }
+                if (arr != null) for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val s = o.optDouble("s", -1.0)
                     var e = o.optDouble("e", -1.0)
@@ -62,6 +70,8 @@ object MomentFinder {
             if (end >= durationSec) break
             start += CHUNK_SEC - OVERLAP_SEC
         }
+
+        if (all.isEmpty() && failures > 0) throw lastError ?: RuntimeException("Gemini failed")
 
         // best first, no overlaps
         all.sortByDescending { it.score }

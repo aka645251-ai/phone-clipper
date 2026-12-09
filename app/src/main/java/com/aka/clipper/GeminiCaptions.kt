@@ -10,8 +10,8 @@ object GeminiCaptions {
         "\"e\": end time in seconds (number), \"t\": text of 2 to 3 words}. " +
         "Items must be in order, must not overlap, and times are relative to the start of this audio."
 
-    fun transcribe(apiKey: String, model: String, wav: ByteArray): List<Caption> {
-        val arr = GeminiClient.askAboutAudio(apiKey, model, PROMPT, wav)
+    fun transcribe(apiKey: String, model: String, wav: ByteArray, onStatus: (String) -> Unit = {}): List<Caption> {
+        val arr = GeminiClient.askAboutAudio(apiKey, model, PROMPT, wav, onStatus)
         val list = ArrayList<Caption>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
