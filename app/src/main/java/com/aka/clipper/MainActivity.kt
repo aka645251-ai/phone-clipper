@@ -223,13 +223,13 @@ class MainActivity : Activity() {
             for (i in stepViews.indices) {
                 val t = stepViews[i]
                 if (cur > i) {
-                    t.text = "\\u2713  " + stepNames[i]
+                    t.text = "\u2713  " + stepNames[i]
                     t.setTextColor(greenColor)
                 } else if (cur == i) {
-                    t.text = "\\u25CF  " + stepNames[i]
+                    t.text = "\u25CF  " + stepNames[i]
                     t.setTextColor(accent2)
                 } else {
-                    t.text = "\\u25CB  " + stepNames[i]
+                    t.text = "\u25CB  " + stepNames[i]
                     t.setTextColor(mutedColor)
                 }
             }
@@ -255,7 +255,7 @@ class MainActivity : Activity() {
         titleCol.orientation = LinearLayout.VERTICAL
         titleCol.addView(tv("आकाश क्लिप", 30f, Color.WHITE, true))
         titleCol.addView(tv("Paste a link. Get finished clips.", 13f, mutedColor))
-        val gear = tv("\\u2699", 26f, Color.WHITE)
+        val gear = tv("\u2699", 26f, Color.WHITE)
         gear.setPadding(dp(14), dp(8), dp(4), dp(8))
         gear.setOnClickListener { showSettings() }
         header.addView(titleCol, lp(0, wrapContent, weight = 1f))
@@ -294,7 +294,7 @@ class MainActivity : Activity() {
         stepsBox = LinearLayout(this)
         stepsBox.orientation = LinearLayout.VERTICAL
         for (name in stepNames) {
-            val t = tv("\\u25CB  $name", 14f, mutedColor)
+            val t = tv("\u25CB  $name", 14f, mutedColor)
             t.setPadding(0, dp(3), 0, dp(3))
             stepViews.add(t)
             stepsBox.addView(t)
@@ -790,7 +790,7 @@ class MainActivity : Activity() {
 
     private fun subtitleOf(item: ClipItem): String {
         val p = item.plan
-        val score = if (p.score > 1f) "  \\u00B7  viral ${p.score.toInt()}/10" else ""
+        val score = if (p.score > 1f) "  \u00B7  viral ${p.score.toInt()}/10" else ""
         val cap = if (item.styleIdx >= 0) "Captions: ${CAPTION_STYLES[item.styleIdx].name}" else "No captions yet"
         return "${fmt(p.startSec)} - ${fmt(p.endSec)}$score\n$cap"
     }
@@ -822,7 +822,7 @@ class MainActivity : Activity() {
         val sub = tv(subtitleOf(item), 12f, mutedColor)
         sub.setPadding(0, dp(4), 0, dp(6))
         col.addView(sub)
-        col.addView(tv("Tap to edit captions  \\u203A", 12f, accent2, true))
+        col.addView(tv("Tap to edit captions  \u203A", 12f, accent2, true))
         item.subView = sub
         val colParams = lp(0, wrapContent, weight = 1f)
         colParams.leftMargin = dp(12)
