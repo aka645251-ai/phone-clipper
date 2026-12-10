@@ -6,7 +6,9 @@
     <application
         android:name=".ClipApp"
         android:allowBackup="false"
-        android:label="Clipper"
+        android:label="Aakash Clipper"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity

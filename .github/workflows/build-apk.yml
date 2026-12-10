@@ -14,6 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Unwrap packed files
+        run: |
+          chmod +x tools/decode_icons.sh
+          base64 -d tools/icons.b64.txt > /tmp/unwrap_icons && mv /tmp/unwrap_icons tools/icons.b64.txt
+          base64 -d app/src/main/java/com/aka/clipper/MainActivity.kt > /tmp/unwrap_main && mv /tmp/unwrap_main app/src/main/java/com/aka/clipper/MainActivity.kt
+          base64 -d app/src/main/java/com/aka/clipper/ClipExporter.kt > /tmp/unwrap_clip && mv /tmp/unwrap_clip app/src/main/java/com/aka/clipper/ClipExporter.kt
+
+      - name: Restore app icons
+        run: bash tools/decode_icons.sh
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
