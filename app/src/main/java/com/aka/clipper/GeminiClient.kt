@@ -24,6 +24,22 @@ object GeminiClient {
         "gemini-2.5-flash-lite"
     )
 
+    /** Gemini sometimes answers times as 12.5, "12.5" or "00:12". Understand all of them. */
+    fun toSeconds(v: Any?): Double = when (v) {
+        is Number -> v.toDouble()
+        is String -> {
+            val t = v.trim()
+            if (t.contains(":")) {
+                var s = 0.0
+                for (part in t.split(":")) s = s * 60 + (part.toDoubleOrNull() ?: 0.0)
+                s
+            } else {
+                t.toDoubleOrNull() ?: -1.0
+            }
+        }
+        else -> -1.0
+    }
+
     private val coolDown = HashMap<String, Long>()
 
     private fun modelOrder(preferred: String): List<String> {

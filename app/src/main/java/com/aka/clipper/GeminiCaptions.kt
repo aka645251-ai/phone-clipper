@@ -15,8 +15,8 @@ object GeminiCaptions {
         val list = ArrayList<Caption>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val s = o.optDouble("s", -1.0)
-            val e = o.optDouble("e", -1.0)
+            val s = GeminiClient.toSeconds(o.opt("s"))
+            val e = GeminiClient.toSeconds(o.opt("e"))
             val t = o.optString("t", "").trim()
             if (s >= 0 && e > s && t.isNotEmpty()) list.add(Caption(s, e, t))
         }

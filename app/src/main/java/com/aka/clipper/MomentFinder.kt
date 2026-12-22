@@ -53,8 +53,8 @@ object MomentFinder {
                 }
                 if (arr != null) for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    val s = o.optDouble("s", -1.0)
-                    var e = o.optDouble("e", -1.0)
+                    val s = GeminiClient.toSeconds(o.opt("s"))
+                    val e = GeminiClient.toSeconds(o.opt("e"))
                     val score = o.optDouble("score", 0.0).toFloat()
                     val hook = o.optString("hook", "").trim()
                     if (s < 0 || e <= s || score < 7f) continue

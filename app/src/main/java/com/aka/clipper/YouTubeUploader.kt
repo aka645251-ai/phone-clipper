@@ -14,7 +14,8 @@ object YouTubeUploader {
         file: File,
         title: String,
         description: String,
-        publishAtIso: String?
+        publishAtIso: String?,
+        onProgress: (Int) -> Unit = {}
     ): String {
         val status = JSONObject().put("selfDeclaredMadeForKids", false)
         if (publishAtIso != null) {
@@ -59,8 +60,24 @@ object YouTubeUploader {
         put.readTimeout = 600000
         put.setFixedLengthStreamingMode(file.length())
         put.setRequestProperty("Content-Type", "video/mp4")
+        val total = maxOf(1L, file.length())
+        var sent = 0L
+        var lastPct = -1
         file.inputStream().use { input ->
-            put.outputStream.use { out -> input.copyTo(out, 64 * 1024) }
+            put.outputStream.use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    sent += n
+                    val pct = (sent * 100 / total).toInt()
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct)
+                    }
+                }
+            }
         }
 
         val code = put.responseCode
